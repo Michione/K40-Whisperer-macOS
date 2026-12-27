@@ -118,6 +118,21 @@ except:
 
 QUIET = False
 
+class StatusBarLabel(Label):
+    """Label that pairs hardcoded bg colors with a readable contrasting fg color."""
+    _DARK_BGS = {'red', 'red3', 'green', 'blue', 'black', 'darkred', 'darkgreen'}
+
+    def configure(self, cnf=None, **kw):
+        bg = kw.get('bg') or kw.get('background')
+        if bg is None and isinstance(cnf, dict):
+            bg = cnf.get('bg') or cnf.get('background')
+        if bg is not None and 'fg' not in kw and 'foreground' not in kw:
+            bg_norm = str(bg).strip().lower()
+            kw['fg'] = 'white' if bg_norm in self._DARK_BGS else 'black'
+        return super().configure(cnf, **kw)
+
+    config = configure
+
 ################################################################################
 class Application(Frame):
     def __init__(self, master):
@@ -526,8 +541,8 @@ class Application(Frame):
         ##########################################################################
 
         # make a Status Bar
-        self.statusbar = Label(self.master, textvariable=self.statusMessage, \
-                                   bd=1, relief=SUNKEN , height=1)
+        self.statusbar = StatusBarLabel(self.master, textvariable=self.statusMessage, \
+                                   bd=1, relief=SUNKEN , height=1, bg='white', fg='black')
         self.statusbar.pack(anchor=SW, fill=X, side=BOTTOM)
         
 
@@ -556,19 +571,19 @@ class Application(Frame):
         #Speed
         self.Label_Reng_feed_u = Label(self.master,textvariable=self.funits, anchor=W)
         self.Entry_Reng_feed   = Entry(self.master,width="15")
-        self.Entry_Reng_feed.configure(textvariable=self.Reng_feed,justify='center',fg="black")
+        self.Entry_Reng_feed.configure(textvariable=self.Reng_feed,justify='center',fg="black",bg="white",insertbackground="black")
         trace_variable(self.Reng_feed, self.Entry_Reng_feed_Callback)
         self.NormalColor =  self.Entry_Reng_feed.cget('bg')
 
         self.Label_Veng_feed_u = Label(self.master,textvariable=self.funits, anchor=W)
         self.Entry_Veng_feed   = Entry(self.master,width="15")
-        self.Entry_Veng_feed.configure(textvariable=self.Veng_feed,justify='center',fg="blue")
+        self.Entry_Veng_feed.configure(textvariable=self.Veng_feed,justify='center',fg="blue",bg="white",insertbackground="black")
         trace_variable(self.Veng_feed, self.Entry_Veng_feed_Callback)
         self.NormalColor =  self.Entry_Veng_feed.cget('bg')
 
         self.Label_Vcut_feed_u = Label(self.master,textvariable=self.funits, anchor=W)
         self.Entry_Vcut_feed   = Entry(self.master,width="15")
-        self.Entry_Vcut_feed.configure(textvariable=self.Vcut_feed,justify='center',fg="red")
+        self.Entry_Vcut_feed.configure(textvariable=self.Vcut_feed,justify='center',fg="red",bg="white",insertbackground="black")
         trace_variable(self.Vcut_feed, self.Entry_Vcut_feed_Callback)
         self.NormalColor =  self.Entry_Vcut_feed.cget('bg')
 
@@ -581,22 +596,22 @@ class Application(Frame):
                         
         
         self.Entry_Reng_power   = Entry(self.master,width="15")
-        self.Entry_Reng_power.configure(textvariable=self.Reng_power,justify='center',fg="black")
+        self.Entry_Reng_power.configure(textvariable=self.Reng_power,justify='center',fg="black",bg="white",insertbackground="black")
         trace_variable(self.Reng_power, self.Entry_Reng_power_Callback)
         self.NormalColor =  self.Entry_Reng_power.cget('bg')
 
         self.Entry_Veng_power   = Entry(self.master,width="15")
-        self.Entry_Veng_power.configure(textvariable=self.Veng_power,justify='center',fg="blue")
+        self.Entry_Veng_power.configure(textvariable=self.Veng_power,justify='center',fg="blue",bg="white",insertbackground="black")
         trace_variable(self.Veng_power, self.Entry_Veng_power_Callback)
         self.NormalColor =  self.Entry_Veng_power.cget('bg')
 
         self.Entry_Vcut_power   = Entry(self.master,width="15")
-        self.Entry_Vcut_power.configure(textvariable=self.Vcut_power,justify='center',fg="red")
+        self.Entry_Vcut_power.configure(textvariable=self.Vcut_power,justify='center',fg="red",bg="white",insertbackground="black")
         trace_variable(self.Vcut_power, self.Entry_Vcut_power_Callback)
         self.NormalColor =  self.Entry_Vcut_power.cget('bg')
 
         self.Entry_Gcode_power   = Entry(self.master,width="15")
-        self.Entry_Gcode_power.configure(textvariable=self.Gcode_power,justify='center',fg="red")
+        self.Entry_Gcode_power.configure(textvariable=self.Gcode_power,justify='center',fg="red",bg="white",insertbackground="black")
         trace_variable(self.Gcode_power, self.Entry_Gcode_power_Callback)
         self.NormalColor =  self.Entry_Gcode_power.cget('bg')
 
@@ -605,14 +620,14 @@ class Application(Frame):
         self.Test_Button  = Button(self.master,text="Test Fire Laser", command=self.Test_Fire)
         self.Label_Test_time_u = Label(self.master,text="ms", anchor=W)
         self.Entry_Test_time   = Entry(self.master,width="15")
-        self.Entry_Test_time.configure(textvariable=self.test_time,justify='center',fg="black")
+        self.Entry_Test_time.configure(textvariable=self.test_time,justify='center',fg="black",bg="white",insertbackground="black")
 
         trace_variable(self.test_time, self.Entry_Test_time_Callback)
         self.NormalColor =  self.Entry_Test_time.cget('bg')
         
         self.Entry_Test_power   = Entry(self.master,width="15")
         self.Label_Test_power_u = Label(self.master,text="%", anchor=W)
-        self.Entry_Test_power.configure(textvariable=self.test_power,justify='center',fg="black")
+        self.Entry_Test_power.configure(textvariable=self.test_power,justify='center',fg="black",bg="white",insertbackground="black")
         trace_variable(self.test_power, self.Entry_Test_power_Callback)
         self.NormalColor =  self.Entry_Test_power.cget('bg')
 
@@ -761,25 +776,25 @@ class Application(Frame):
         
         self.Label_Reng_passes = Label(self.master,text="Raster Eng. Passes")
         self.Entry_Reng_passes   = Entry(self.master,width="15")
-        self.Entry_Reng_passes.configure(textvariable=self.Reng_passes,justify='center',fg="black")
+        self.Entry_Reng_passes.configure(textvariable=self.Reng_passes,justify='center',fg="black",bg="white",insertbackground="black")
         trace_variable(self.Reng_passes, self.Entry_Reng_passes_Callback)
         self.NormalColor =  self.Entry_Reng_passes.cget('bg')
 
         self.Label_Veng_passes = Label(self.master,text="Vector Eng. Passes")
         self.Entry_Veng_passes   = Entry(self.master,width="15")
-        self.Entry_Veng_passes.configure(textvariable=self.Veng_passes,justify='center',fg="blue")
+        self.Entry_Veng_passes.configure(textvariable=self.Veng_passes,justify='center',fg="blue",bg="white",insertbackground="black")
         trace_variable(self.Veng_passes, self.Entry_Veng_passes_Callback)
         self.NormalColor =  self.Entry_Veng_passes.cget('bg')
 
         self.Label_Vcut_passes = Label(self.master,text="Vector Cut Passes")
         self.Entry_Vcut_passes   = Entry(self.master,width="15")
-        self.Entry_Vcut_passes.configure(textvariable=self.Vcut_passes,justify='center',fg="red")
+        self.Entry_Vcut_passes.configure(textvariable=self.Vcut_passes,justify='center',fg="red",bg="white",insertbackground="black")
         trace_variable(self.Vcut_passes, self.Entry_Vcut_passes_Callback)
         self.NormalColor =  self.Entry_Vcut_passes.cget('bg')
 
         self.Label_Gcde_passes = Label(self.master,text="G-Code Passes")
         self.Entry_Gcde_passes   = Entry(self.master,width="15")
-        self.Entry_Gcde_passes.configure(textvariable=self.Gcde_passes,justify='center',fg="black")
+        self.Entry_Gcde_passes.configure(textvariable=self.Gcde_passes,justify='center',fg="black",bg="white",insertbackground="black")
         trace_variable(self.Gcde_passes, self.Entry_Gcde_passes_Callback)
         self.NormalColor =  self.Entry_Gcde_passes.cget('bg')
 
@@ -946,24 +961,36 @@ class Application(Frame):
         ##########################################################################
 
 ################################################################################
+    def _set_entry_colors(self, widget, bg):
+        if not hasattr(widget, '_k40_light_fg'):
+            cur_fg = str(widget.cget('fg')).strip().lower()
+            if cur_fg in ('black', 'blue', 'red') or cur_fg.startswith('#'):
+                widget._k40_light_fg = widget.cget('fg')
+            else:
+                widget._k40_light_fg = 'black'
+        if bg in ('red', 'red3'):
+            widget.configure(bg=bg, fg='white', insertbackground='white')
+        else:
+            widget.configure(bg=bg, fg=widget._k40_light_fg, insertbackground='black')
+
     def entry_set(self, val2, calc_flag=0, new=0):
         if calc_flag == 0 and new==0:
             try:
                 self.statusbar.configure( bg = 'yellow' )
-                val2.configure( bg = 'yellow' )
+                self._set_entry_colors(val2, 'yellow')
                 self.statusMessage.set(" Recalculation required.")
             except:
                 pass
         elif calc_flag == 3:
             try:
-                val2.configure( bg = 'red3' )
+                self._set_entry_colors(val2, 'red3')
                 self.statusbar.configure( bg = 'red' )
                 self.statusMessage.set(" Value should be a number. ")
             except:
                 pass
         elif calc_flag == 2:
             try:
-                val2.configure( bg = 'red3' )
+                self._set_entry_colors(val2, 'red3')
                 self.statusbar.configure( bg = 'red' )
             except:
                 pass
@@ -971,14 +998,14 @@ class Application(Frame):
             try:
                 self.statusbar.configure( bg = 'white' )
                 self.statusMessage.set(" ")
-                val2.configure( bg = 'white' )
+                self._set_entry_colors(val2, 'white')
             except:
                 pass
         elif (calc_flag == 1) and new==0 :
             try:
                 self.statusbar.configure( bg = 'white' )
                 self.statusMessage.set(" ")
-                val2.configure( bg = 'white' )
+                self._set_entry_colors(val2, 'white')
             except:
                 pass
 
@@ -2602,7 +2629,7 @@ class Application(Frame):
         #Text Box
         Error_Frame = Frame(error_report)
         scrollbar = Scrollbar(Error_Frame, orient=VERTICAL)
-        Error_Text = Text(Error_Frame, width="80", height="20",yscrollcommand=scrollbar.set,bg='white')
+        Error_Text = Text(Error_Frame, width="80", height="20",yscrollcommand=scrollbar.set,bg='white',fg='black',insertbackground='black')
         for line in message:
             Error_Text.insert(END,line+"\n")
         scrollbar.config(command=Error_Text.yview)
@@ -4614,7 +4641,7 @@ class Application(Frame):
                 Yloc = BUinit
                 self.Stop_Button.place (x=12, y=Yloc, width=100*2, height=28)
                 
-                self.Stop_Button.configure(bg='light coral')
+                self.Stop_Button.configure(bg='light coral', fg='black')
                 Yloc=Yloc-10+10
 
                 wadv       = 220 #200
@@ -6015,7 +6042,7 @@ class Application(Frame):
         self.Entry_Trace_Speed = Entry(trace_window,width="15")
         self.Entry_Trace_Speed.place(x=xd_entry_L, y=D_Yloc, width=w_entry, height=23)
         green = "#%02x%02x%02x" % (0, 200, 0)
-        self.Entry_Trace_Speed.configure(textvariable=self.trace_speed,justify='center',fg=green)
+        self.Entry_Trace_Speed.configure(textvariable=self.trace_speed,justify='center',fg=green,bg='white',insertbackground='black')
         trace_variable(self.trace_speed, self.Entry_Trace_Speed_Callback)
         self.entry_set(self.Entry_Trace_Speed,self.Entry_Trace_Speed_Check(),2)
         self.Label_Trace_Speed_u = Label(trace_window,textvariable=self.funits, anchor=W)
@@ -6236,7 +6263,7 @@ class Application(Frame):
         Entry(frame, textvariable=self.tab_spacing, width=10, justify="center").grid(row=3, column=1, padx=6)
         Label(frame, text=u).grid(row=3, column=2, sticky=W)
 
-        Label(frame, text="Applied automatically to closed Vector Cut paths.", fg="gray40").grid(
+        Label(frame, text="Applied automatically to closed Vector Cut paths.").grid(
             row=4, column=0, columnspan=3, pady=(6, 8)
         )
 
@@ -6761,10 +6788,10 @@ class Stop_ResumeDialog(tkSimpleDialog.Dialog):
 
     def buttonbox(self):
         self.ok_button = Button(self, text='Resume Job', width=15, command=self.continue_pressed)
-        self.ok_button.configure(bg='light green')
+        self.ok_button.configure(bg='light green', fg='black')
         self.ok_button.pack(side="left")
         self.cancel_button = Button(self, text='Terminate Job', width=15, command=self.cancel_pressed)
-        self.cancel_button.configure(bg='light coral')
+        self.cancel_button.configure(bg='light coral', fg='black')
         self.cancel_button.pack(side="right")
         self.bind("<Return>", lambda event: self.continue_pressed())
         self.bind("<Escape>", lambda event: self.cancel_pressed())
@@ -6866,9 +6893,9 @@ class pxpiDialog(tkSimpleDialog.Dialog):
             return 0         # Value is a valid number
         def Entry_custom_Callback(varName, index, mode):
             if Entry_custom_Check() > 0:
-                Entry_Custom_pxpi.configure( bg = 'red' )
+                Entry_Custom_pxpi.configure( bg = 'red', fg = 'white' )
             else:
-                Entry_Custom_pxpi.configure( bg = 'white' )
+                Entry_Custom_pxpi.configure( bg = 'white', fg = 'black' )
                 pxpi = float(self.other.get())
                 width  = self.width_pixels/pxpi*25.4
                 height = self.height_pixels/pxpi*25.4
@@ -6888,9 +6915,9 @@ class pxpiDialog(tkSimpleDialog.Dialog):
             return 0         # Value is a valid number
         def Entry_Width_Callback(varName, index, mode):
             if Entry_Width_Check() > 0:
-                Entry_Custom_Width.configure( bg = 'red' )
+                Entry_Custom_Width.configure( bg = 'red', fg = 'white' )
             else:
-                Entry_Custom_Width.configure( bg = 'white' )
+                Entry_Custom_Width.configure( bg = 'white', fg = 'black' )
                 width = float(self.svg_width.get())/self.scale
                 pxpi = self.width_pixels*25.4/width
                 height = self.height_pixels/pxpi*25.4
@@ -6907,9 +6934,9 @@ class pxpiDialog(tkSimpleDialog.Dialog):
             return 0         # Value is a valid number
         def Entry_Height_Callback(varName, index, mode):
             if Entry_Height_Check() > 0:
-                Entry_Custom_Height.configure( bg = 'red' )
+                Entry_Custom_Height.configure( bg = 'red', fg = 'white' )
             else:
-                Entry_Custom_Height.configure( bg = 'white' )
+                Entry_Custom_Height.configure( bg = 'white', fg = 'black' )
                 height = float(self.svg_height.get())/self.scale
                 pxpi = self.height_pixels*25.4/height
                 width = self.width_pixels/pxpi*25.4
