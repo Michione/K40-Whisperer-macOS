@@ -3,6 +3,7 @@ K40 Whisperer macOS Extensions
 Pure-Python geometry helpers, material/jig preset storage, and ETA formatting.
 """
 
+import datetime
 import json
 import math
 import os
@@ -76,6 +77,8 @@ class ExtrasStore:
             "prefire_enabled": False,
             "mcp_bridge_enabled": False,
             "mcp_bridge_port": 8765,
+            "job_log": [],
+            "tube_seconds": 0.0,
         }
         self.load()
 
@@ -93,6 +96,8 @@ class ExtrasStore:
                     "prefire_enabled",
                     "mcp_bridge_enabled",
                     "mcp_bridge_port",
+                    "job_log",
+                    "tube_seconds",
                 ):
                     if key in loaded:
                         self.data[key] = loaded[key]
@@ -177,6 +182,38 @@ class ExtrasStore:
         if not (1024 <= port <= 65535):
             raise ValueError("Port must be between 1024 and 65535")
         self.data["mcp_bridge_port"] = port
+        self.save()
+
+    def record_job(self, filename, operation, duration_sec, speeds_str="", passes_str="", dial_note="", max_entries=200):
+        dur = max(0.0, float(duration_sec))
+        entry = {
+            "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "file": os.path.basename(filename) if filename else "(unsaved)",
+            "operation": str(operation or "Laser Job"),
+            "duration_sec": round(dur, 1),
+            "speeds": str(speeds_str),
+            "passes": str(passes_str),
+            "dial_note": str(dial_note or ""),
+        }
+        log = list(self.data.get("job_log", []))
+        log.insert(0, entry)
+        self.data["job_log"] = log[:max_entries]
+        self.data["tube_seconds"] = float(self.data.get("tube_seconds", 0.0)) + dur
+        self.save()
+        return entry
+
+    def get_job_log(self):
+        return list(self.data.get("job_log", []))
+
+    def clear_job_log(self):
+        self.data["job_log"] = []
+        self.save()
+
+    def get_tube_hours(self):
+        return float(self.data.get("tube_seconds", 0.0)) / 3600.0
+
+    def set_tube_hours(self, hours):
+        self.data["tube_seconds"] = max(0.0, float(hours) * 3600.0)
         self.save()
 
 
@@ -465,4 +502,181 @@ def render_reference_photo(pil_img, width_px, height_px, opacity=0.5, rotation_d
         bg = Image.new("RGB", (w, h), bg_rgb)
         resized = Image.blend(bg, resized, alpha)
     return resized
+
+
+def remove_duplicate_paths(ecoords, tol=1e-3):
+    """Remove identical or reversed duplicate paths/loops from ecoords.
+
+    Returns (deduped_ecoords, removed_count).
+    """
+    if not ecoords:
+        return [], 0
+
+    def _quant(pt):
+        return (int(round(pt[0] / tol)), int(round(pt[1] / tol)))
+
+    def _canonical_key(pts):
+        q = [_quant(p) for p in pts]
+        if _is_closed_loop(pts) and len(q) >= 4:
+            ring = q[:-1]
+            min_idx = min(range(len(ring)), key=lambda i: ring[i])
+            fwd = tuple(ring[min_idx:] + ring[:min_idx])
+            rev_ring = list(reversed(ring))
+            min_idx_r = min(range(len(rev_ring)), key=lambda i: rev_ring[i])
+            rev = tuple(rev_ring[min_idx_r:] + rev_ring[:min_idx_r])
+            return ("closed", min(fwd, rev))
+        fwd = tuple(q)
+        rev = tuple(reversed(q))
+        return ("open", min(fwd, rev))
+
+    seen = set()
+    kept = []
+    removed = 0
+    loop_id = 0
+
+    for pts in _split_loops(ecoords):
+        key = _canonical_key(pts)
+        if key in seen:
+            removed += 1
+            continue
+        seen.add(key)
+        for p in pts:
+            np = list(p)
+            np[2] = loop_id
+            kept.append(np)
+        loop_id += 1
+
+    return kept, removed
+
+
+def generate_scale_square(size_mm=100.0):
+    """Generate a calibration square (vcut outer square + veng crosshair & 50% inner square)."""
+    s = float(size_mm) / 25.4
+    half = s / 2.0
+    q1 = s * 0.25
+    q3 = s * 0.75
+
+    vcut = [
+        [0.0, 0.0, 0],
+        [s, 0.0, 0],
+        [s, -s, 0],
+        [0.0, -s, 0],
+        [0.0, 0.0, 0],
+    ]
+    veng = [
+        # Center crosshairs
+        [half, -q1, 0],
+        [half, -q3, 0],
+        [q1, -half, 1],
+        [q3, -half, 1],
+        # Inner 50% square
+        [q1, -q1, 2],
+        [q3, -q1, 2],
+        [q3, -q3, 2],
+        [q1, -q3, 2],
+        [q1, -q1, 2],
+    ]
+    return vcut, veng
+
+
+def generate_kerf_gauge(nominal_mm=3.0, step_mm=0.05, num_slots=7):
+    """Generate a slotted kerf gauge comb (vcut outline + veng slot index ticks)."""
+    num_slots = max(3, int(num_slots))
+    half_n = num_slots // 2
+    slot_widths_mm = [max(0.5, nominal_mm + (i - half_n) * step_mm) for i in range(num_slots)]
+
+    tooth_mm = 6.0
+    slot_depth_mm = 12.0
+    body_height_mm = 26.0
+    mm2in = 1.0 / 25.4
+
+    # Build continuous comb perimeter clockwise starting at top-left (0, 0)
+    pts_mm = [(0.0, 0.0)]
+    x = tooth_mm
+    veng = []
+    veng_loop = 0
+
+    for idx, sw in enumerate(slot_widths_mm):
+        # Go to left edge of slot, down into slot, across, back up
+        pts_mm.append((x, 0.0))
+        pts_mm.append((x, -slot_depth_mm))
+        pts_mm.append((x + sw, -slot_depth_mm))
+        pts_mm.append((x + sw, 0.0))
+
+        # Engrave center tick mark below each slot (longer tick for nominal middle slot)
+        cx = (x + sw / 2.0) * mm2in
+        tick_len = 6.0 if idx == half_n else 3.0
+        veng.append([cx, -(slot_depth_mm + 2.0) * mm2in, veng_loop])
+        veng.append([cx, -(slot_depth_mm + 2.0 + tick_len) * mm2in, veng_loop])
+        veng_loop += 1
+
+        x += sw + tooth_mm
+
+    total_w_mm = x
+    pts_mm.append((total_w_mm, 0.0))
+    pts_mm.append((total_w_mm, -body_height_mm))
+    pts_mm.append((0.0, -body_height_mm))
+    pts_mm.append((0.0, 0.0))
+
+    vcut = [[px * mm2in, py * mm2in, 0] for px, py in pts_mm]
+    return vcut, veng, slot_widths_mm
+
+
+def generate_speed_test_gcode(speeds_mm_s=(5, 8, 10, 12, 15, 20), box_mm=12.0, gap_mm=4.0):
+    """Generate variable-speed G-Code ecoords (each box cut at its own feed rate)."""
+    mm2in = 1.0 / 25.4
+    b = float(box_mm) * mm2in
+    g = float(gap_mm) * mm2in
+    gcode = []
+    for idx, spd in enumerate(speeds_mm_s):
+        feed_ipm = float(spd) * 60.0 / 25.4
+        x0 = idx * (b + g)
+        x1 = x0 + b
+        gcode.extend([
+            [x0, 0.0, idx, feed_ipm],
+            [x1, 0.0, idx, feed_ipm],
+            [x1, -b, idx, feed_ipm],
+            [x0, -b, idx, feed_ipm],
+            [x0, 0.0, idx, feed_ipm],
+        ])
+    return gcode
+
+
+def build_cut_preview_segments(veng_ecoords, vcut_ecoords, gcode_ecoords, start_x=0.0, start_y=0.0):
+    """Build ordered (x0, y0, x1, y1, kind) segments and distance statistics for cut-order simulation."""
+    segments = []
+    stats = {"engrave_in": 0.0, "cut_in": 0.0, "gcode_in": 0.0, "rapid_in": 0.0}
+    cur_x, cur_y = float(start_x), float(start_y)
+
+    def _add_layer(ecoords, kind, stat_key):
+        nonlocal cur_x, cur_y
+        for pts in _split_loops(ecoords):
+            if not pts:
+                continue
+            sx, sy = pts[0][0], pts[0][1]
+            rdist = math.hypot(sx - cur_x, sy - cur_y)
+            if rdist > 1e-6:
+                segments.append((cur_x, cur_y, sx, sy, "rapid"))
+                stats["rapid_in"] += rdist
+            cur_x, cur_y = sx, sy
+            for pt in pts[1:]:
+                nx, ny = pt[0], pt[1]
+                d = math.hypot(nx - cur_x, ny - cur_y)
+                if d > 1e-7:
+                    segments.append((cur_x, cur_y, nx, ny, kind))
+                    stats[stat_key] += d
+                cur_x, cur_y = nx, ny
+
+    _add_layer(veng_ecoords, "veng", "engrave_in")
+    _add_layer(vcut_ecoords, "vcut", "cut_in")
+    _add_layer(gcode_ecoords, "gcode", "gcode_in")
+
+    # Final rapid return to start
+    ret_d = math.hypot(start_x - cur_x, start_y - cur_y)
+    if segments and ret_d > 1e-6:
+        segments.append((cur_x, cur_y, start_x, start_y, "rapid"))
+        stats["rapid_in"] += ret_d
+
+    return segments, stats
+
 

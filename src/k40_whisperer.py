@@ -58,6 +58,7 @@ if VERSION == 3:
     from tkinter import *
     from tkinter.filedialog import *
     import tkinter.messagebox
+    import tkinter.simpledialog
     MAXINT = sys.maxsize
     def trace_variable(variable, callback):
         return variable.trace_add("write", callback)
@@ -240,6 +241,16 @@ class Application(Frame):
         self.master.bind('<Escape>'    , self.Stop)
         self.master.bind('<Command-t>' , self.TRACE_Settings_Window)
         self.master.bind('<Command-T>' , self.Loop_Trace_Eng)
+        self.master.bind('<Command-p>' , self.CUT_Order_Preview_Window)
+
+        # Keyboard jogging (Arrow = 1x, Shift+Arrow = 10x, Option/Alt+Arrow = 0.1x)
+        for _ev, _dx, _dy, _m in (
+            ('<Up>', 0, 1, 1.0), ('<Down>', 0, -1, 1.0), ('<Left>', -1, 0, 1.0), ('<Right>', 1, 0, 1.0),
+            ('<Shift-Up>', 0, 1, 10.0), ('<Shift-Down>', 0, -1, 10.0), ('<Shift-Left>', -1, 0, 10.0), ('<Shift-Right>', 1, 0, 10.0),
+            ('<Option-Up>', 0, 1, 0.1), ('<Option-Down>', 0, -1, 0.1), ('<Option-Left>', -1, 0, 0.1), ('<Option-Right>', 1, 0, 0.1),
+            ('<Alt-Up>', 0, 1, 0.1), ('<Alt-Down>', 0, -1, 0.1), ('<Alt-Left>', -1, 0, 0.1), ('<Alt-Right>', 1, 0, 0.1),
+        ):
+            self.master.bind(_ev, lambda e, dx=_dx, dy=_dy, m=_m: self._key_jog(e, dx, dy, m))
 
         self.include_Reng = BooleanVar()
         self.include_Rpth = BooleanVar()
@@ -363,6 +374,9 @@ class Application(Frame):
         self.prefire_prompt = BooleanVar()
         self.active_dial_note = ""
         self._job_send_start = None
+        self._current_operation_type = None
+        self._ref_cal_mode = False
+        self._ref_cal_points = []
 
         # Reference Photo Underlay (visual-only sublayer, never sent to laser)
         self.ref_img_pil = None
@@ -920,7 +934,11 @@ class Application(Frame):
         top_Tools.add_separator()
         top_Tools.add("command", label = "Grid Array (Repeat Design)...", command = self.GRID_Array_Window)
         top_Tools.add("command", label = "Resize Design...", command = self.RESIZE_Design_Window)
+        top_Tools.add("command", label = "Remove Duplicate Lines", command = self.menu_Remove_Duplicate_Lines)
+        top_Tools.add("command", label = "Preview Cut Order...", command = self.CUT_Order_Preview_Window, accelerator="Command-p")
+        top_Tools.add("command", label = "Generate Test Pattern...", command = self.TEST_Pattern_Window)
         top_Tools.add("command", label = "Material Presets (Dial Notes)...", command = self.MATERIAL_Presets_Window)
+        top_Tools.add("command", label = "Job Log & Tube Hours...", command = self.JOB_Log_Window)
         top_Tools.add_separator()
         top_Tools.add("command", label = "Initialize Laser", command = self.Initialize_Laser, accelerator="Command-i")
         top_Tools.add("command", label = "Unfreeze Laser", command = self.Unfreeze_Laser, accelerator="Command-f")
@@ -3800,6 +3818,7 @@ class Application(Frame):
   
     def send_data(self,operation_type=None, output_filename=None):
         num_passes=0
+        self._current_operation_type = operation_type
         if self.k40 == None and output_filename == None:
             self.statusMessage.set("Laser Cutter is not Initialized...")
             self.statusbar.configure( bg = 'red' ) 
@@ -4209,6 +4228,18 @@ class Application(Frame):
             finally:
                 self._job_send_start = None
             self.run_time = time()-time_start
+            if self._current_operation_type != "Trace_Eng" and self.run_time > 0.2:
+                try:
+                    self.extras.record_job(
+                        self.DESIGN_FILE,
+                        self._current_operation_type or "Laser Job",
+                        self.run_time,
+                        speeds_str="R:%s VE:%s VC:%s" % (self.Reng_feed.get(), self.Veng_feed.get(), self.Vcut_feed.get()),
+                        passes_str="R:%s VE:%s VC:%s" % (self.Reng_passes.get(), self.Veng_passes.get(), self.Vcut_passes.get()),
+                        dial_note=self.active_dial_note,
+                    )
+                except Exception:
+                    pass
             if DEBUG:
                 print(("Elapsed Time: %.6f" %(time()-time_start)))
             
@@ -6252,6 +6283,9 @@ class Application(Frame):
             self.statusbar.configure(bg="white")
 
     def on_canvas_click_to_move(self, event):
+        if self._ref_cal_mode and not self.GUI_Disabled:
+            self._handle_ref_calibration_click(event)
+            return
         if not self.click_to_move_mode.get() or self.GUI_Disabled:
             return
         if not self._canvas_bed_bounds:
@@ -6971,8 +7005,10 @@ class Application(Frame):
 
         Label(frame, text="Visual guide only — never sent to the laser.").grid(row=8, column=0, columnspan=3, pady=(6, 4))
 
-        Button(frame, text="Apply", command=apply_settings, width=10).grid(row=9, column=0, pady=6)
-        Button(frame, text="Close", command=lambda: (apply_settings(), win.destroy()), width=10).grid(row=9, column=1, columnspan=2, pady=6)
+        Button(frame, text="2-Point Calibrate...", command=lambda: (apply_settings(), win.destroy(), self._start_ref_calibration()), width=15).grid(row=9, column=0, pady=4, padx=2)
+        Button(frame, text="Center Design", command=lambda: (apply_settings(), self._center_design_on_ref_photo()), width=14).grid(row=9, column=1, pady=4, padx=2)
+        Button(frame, text="Apply", command=apply_settings, width=10).grid(row=10, column=0, pady=6)
+        Button(frame, text="Close", command=lambda: (apply_settings(), win.destroy()), width=10).grid(row=10, column=1, columnspan=2, pady=6)
 
     # --- 11. Tier 2 MCP GUI Bridge (Toggleable in Settings) ---
     def _start_mcp_bridge(self):
@@ -7331,6 +7367,398 @@ class Application(Frame):
             return {"started": True, "shape": self.trace_shape.get(), "loop": loop, "laser_on": False}
 
         raise KeyError("Unknown MCP action: %s" % action)
+
+    # --- 12. Keyboard Jogging (Arrow Keys) ---
+    def _key_jog(self, event, dx_sign, dy_sign, mult=1.0):
+        if self.GUI_Disabled:
+            return
+        if isinstance(event.widget, (Entry, Text, Listbox)):
+            return
+        try:
+            step = float(self.jog_step.get()) * mult
+        except Exception:
+            return
+        if step <= 0:
+            return
+        self.Rapid_Move(dx_sign * step, dy_sign * step)
+
+    # --- 13. 2-Point Photo Calibration & Center Design on Photo ---
+    def _start_ref_calibration(self):
+        if self.ref_img_pil is None:
+            message_box("2-Point Calibration", "Load a reference photo first.")
+            return
+        self._ref_cal_mode = True
+        self._ref_cal_points = []
+        self.PreviewCanvas.configure(cursor="crosshair")
+        self.statusMessage.set("2-Point Photo Calibration: Click Point 1 on a known edge or ruler.")
+        self.statusbar.configure(bg="light yellow")
+
+    def _handle_ref_calibration_click(self, event):
+        self._ref_cal_points.append((event.x, event.y))
+        r = 4
+        self.PreviewCanvas.create_oval(
+            event.x - r, event.y - r, event.x + r, event.y + r,
+            outline="red", fill="yellow", width=2, tags="RefCal"
+        )
+        if len(self._ref_cal_points) == 1:
+            self.statusMessage.set("2-Point Photo Calibration: Now click Point 2 on the known edge or ruler.")
+            return
+
+        (x1, y1), (x2, y2) = self._ref_cal_points[:2]
+        self.PreviewCanvas.create_line(x1, y1, x2, y2, fill="red", width=2, dash=(4, 2), tags="RefCal")
+        self._ref_cal_mode = False
+        self._ref_cal_points = []
+        self.PreviewCanvas.configure(cursor="crosshair" if self.click_to_move_mode.get() else "")
+
+        px_dist = math.hypot(x2 - x1, y2 - y1)
+        if px_dist < 2.0 or self.PlotScale <= 0:
+            self.PreviewCanvas.delete("RefCal")
+            self.statusMessage.set("2-Point Calibration cancelled (points too close).")
+            return
+
+        u = self.units.get()
+        cur_dist_in = px_dist * self.PlotScale
+        actual = tkinter.simpledialog.askfloat(
+            "2-Point Scale Calibration",
+            "Enter the actual distance between the two points (%s):" % u,
+            parent=self.master,
+            minvalue=0.01,
+            initialvalue=round(cur_dist_in * self.units_scale, 2),
+        )
+        self.PreviewCanvas.delete("RefCal")
+        if actual is None:
+            self.statusMessage.set("2-Point Calibration cancelled.")
+            self.statusbar.configure(bg="white")
+            return
+
+        factor = (actual / self.units_scale) / cur_dist_in
+        self.ref_img_w_in *= factor
+        self.ref_img_h_in *= factor
+        self._ref_cache_key = None
+        self.menu_View_Refresh()
+        self.statusMessage.set(
+            "Reference photo calibrated to %.2f x %.2f %s."
+            % (self.ref_img_w_in * self.units_scale, self.ref_img_h_in * self.units_scale, u)
+        )
+        self.statusbar.configure(bg="light green")
+
+    def _center_design_on_ref_photo(self):
+        if self.ref_img_pil is None:
+            message_box("Center Design", "Load a reference photo first.")
+            return
+        xmin, xmax, ymin, ymax = self.Get_Design_Bounds()
+        dw = xmax - xmin
+        dh = ymax - ymin
+        if dw <= 1e-6 and dh <= 1e-6:
+            message_box("Center Design", "No design loaded.")
+            return
+        # Desired top-left of design in bed inches (x from left, y downward)
+        photo_cx = self.ref_img_x_in + self.ref_img_w_in / 2.0
+        photo_cy = self.ref_img_y_in + self.ref_img_h_in / 2.0
+        target_x_left = max(0.0, photo_cx - dw / 2.0)
+        target_y_top = max(0.0, photo_cy - dh / 2.0)
+
+        bed_w_in = float(self.LaserXsize.get()) / self.units_scale
+        target_laser_x = (bed_w_in - target_x_left - dw) if self.HomeUR.get() else target_x_left
+        target_laser_y = -target_y_top
+
+        dx_in = target_laser_x - self.laserX
+        dy_in = target_laser_y - self.laserY
+        dx_units = (-dx_in if self.HomeUR.get() else dx_in) * self.units_scale
+        dy_units = dy_in * self.units_scale
+        self.Rapid_Move(dx_units, dy_units)
+        self.statusMessage.set("Centered design over Reference Photo.")
+        self.statusbar.configure(bg="light green")
+
+    # --- 14. Remove Duplicate / Overlapping Lines ---
+    def menu_Remove_Duplicate_Lines(self):
+        if self.GUI_Disabled:
+            return
+        total_removed = 0
+        if self.VcutData.ecoords:
+            deduped, n = k40_extensions.remove_duplicate_paths(self.VcutData.ecoords)
+            if n > 0:
+                self.VcutData.set_ecoords(deduped, data_sorted=False)
+                total_removed += n
+        if self.VengData.ecoords:
+            deduped, n = k40_extensions.remove_duplicate_paths(self.VengData.ecoords)
+            if n > 0:
+                self.VengData.set_ecoords(deduped, data_sorted=False)
+                total_removed += n
+        self.menu_View_Refresh()
+        if total_removed > 0:
+            self.statusMessage.set("Removed %d duplicate vector path(s)." % total_removed)
+            self.statusbar.configure(bg="light green")
+        else:
+            self.statusMessage.set("No duplicate vector paths found.")
+            self.statusbar.configure(bg="white")
+
+    # --- 15. Built-In Calibration & Test Pattern Generator ---
+    def TEST_Pattern_Window(self):
+        if self.GUI_Disabled:
+            return
+        win = Toplevel(self.master)
+        win.title("Generate Calibration / Test Pattern")
+        win.resizable(0, 0)
+        win.grab_set()
+
+        frame = Frame(win, padx=14, pady=12)
+        frame.pack(fill=BOTH, expand=True)
+
+        pattern_var = StringVar(value="kerf")
+        sq_size_var = StringVar(value="100")
+        kerf_nom_var = StringVar(value="3.0")
+        kerf_step_var = StringVar(value="0.05")
+        kerf_slots_var = StringVar(value="7")
+        speeds_var = StringVar(value="5, 8, 10, 12, 15, 20")
+        box_mm_var = StringVar(value="12")
+
+        Radiobutton(frame, text="Kerf Gauge Comb (Vector Cut + Engrave ticks)", variable=pattern_var, value="kerf").grid(row=0, column=0, columnspan=3, sticky=W)
+        Label(frame, text="Nominal (mm):").grid(row=1, column=0, sticky=E, padx=4)
+        Entry(frame, textvariable=kerf_nom_var, width=7, justify="center").grid(row=1, column=1, sticky=W)
+        Label(frame, text="Step / Slots:").grid(row=2, column=0, sticky=E, padx=4)
+        sub_k = Frame(frame)
+        sub_k.grid(row=2, column=1, columnspan=2, sticky=W)
+        Entry(sub_k, textvariable=kerf_step_var, width=6, justify="center").pack(side=LEFT, padx=(0, 6))
+        Entry(sub_k, textvariable=kerf_slots_var, width=5, justify="center").pack(side=LEFT)
+
+        Radiobutton(frame, text="Scale Calibration Square (Vector Cut + Engrave)", variable=pattern_var, value="square").grid(row=3, column=0, columnspan=3, sticky=W, pady=(8, 0))
+        Label(frame, text="Size (mm):").grid(row=4, column=0, sticky=E, padx=4)
+        Entry(frame, textvariable=sq_size_var, width=7, justify="center").grid(row=4, column=1, sticky=W)
+
+        Radiobutton(frame, text="Variable-Speed Test Strip (G-Code Cut)", variable=pattern_var, value="speed").grid(row=5, column=0, columnspan=3, sticky=W, pady=(8, 0))
+        Label(frame, text="Speeds (mm/s):").grid(row=6, column=0, sticky=E, padx=4)
+        Entry(frame, textvariable=speeds_var, width=22).grid(row=6, column=1, columnspan=2, sticky=W)
+        Label(frame, text="Box Size (mm):").grid(row=7, column=0, sticky=E, padx=4)
+        Entry(frame, textvariable=box_mm_var, width=7, justify="center").grid(row=7, column=1, sticky=W)
+
+        def generate_and_load():
+            kind = pattern_var.get()
+            self.RengData = ECoord()
+            self.VengData = ECoord()
+            self.VcutData = ECoord()
+            self.GcodeData = ECoord()
+            try:
+                if kind == "square":
+                    sz = float(sq_size_var.get())
+                    vc, ve = k40_extensions.generate_scale_square(sz)
+                    self.VcutData.set_ecoords(vc, data_sorted=False)
+                    self.VengData.set_ecoords(ve, data_sorted=False)
+                    self.DESIGN_FILE = "Scale_Square_%.0fmm" % sz
+                    msg = "Generated %.0f x %.0f mm Scale Calibration Square." % (sz, sz)
+                elif kind == "kerf":
+                    nom = float(kerf_nom_var.get())
+                    stp = float(kerf_step_var.get())
+                    nsl = int(kerf_slots_var.get())
+                    vc, ve, widths = k40_extensions.generate_kerf_gauge(nom, stp, nsl)
+                    self.VcutData.set_ecoords(vc, data_sorted=False)
+                    self.VengData.set_ecoords(ve, data_sorted=False)
+                    self.DESIGN_FILE = "Kerf_Gauge_%.2fmm" % nom
+                    w_str = ", ".join("%.2f" % w for w in widths)
+                    msg = "Generated Kerf Gauge (slots mm: %s)." % w_str
+                else:
+                    spds = [float(s.strip()) for s in speeds_var.get().split(",") if s.strip()]
+                    if not spds:
+                        raise ValueError("Enter at least one speed.")
+                    bmm = float(box_mm_var.get())
+                    gc = k40_extensions.generate_speed_test_gcode(spds, box_mm=bmm)
+                    self.GcodeData.set_ecoords(gc, data_sorted=False)
+                    self.DESIGN_FILE = "Speed_Test_Strip"
+                    msg = "Generated Speed Test Strip (%s mm/s) — run with G-Code Cut." % (", ".join("%g" % s for s in spds))
+            except Exception as exc:
+                message_box("Test Pattern", "Invalid parameters: %s" % exc)
+                return
+
+            self.Design_bounds = self.Get_Design_Bounds()
+            win.destroy()
+            self.menu_View_Refresh()
+            self.statusMessage.set(msg)
+            self.statusbar.configure(bg="light green")
+
+        Button(frame, text="Generate", command=generate_and_load, width=12).grid(row=8, column=0, pady=(12, 2))
+        Button(frame, text="Cancel", command=win.destroy, width=10).grid(row=8, column=1, columnspan=2, pady=(12, 2))
+
+    # --- 16. Visual Cut-Order Preview (Scrubber) ---
+    def CUT_Order_Preview_Window(self, event=None):
+        if self.GUI_Disabled:
+            return
+        xmin, xmax, ymin, ymax = self.Get_Design_Bounds()
+        veng = self.VengData.ecoords
+        vcut = self.VcutData.ecoords
+        gcode = self.GcodeData.ecoords
+        if self.mirror.get() or self.rotate.get():
+            veng = self.mirror_rotate_vector_coords(veng)
+            vcut = self.mirror_rotate_vector_coords(vcut)
+            gcode = self.mirror_rotate_vector_coords(gcode)
+
+        segments, stats = k40_extensions.build_cut_preview_segments(veng, vcut, gcode, xmin, ymax)
+        if not segments:
+            message_box("Cut-Order Preview", "No vector or G-Code paths loaded to preview.")
+            return
+
+        win = Toplevel(self.master)
+        win.title("Cut-Order Preview (Simulator)")
+        win.geometry("680x560")
+
+        cw, ch = 640, 420
+        canvas = Canvas(win, width=cw, height=ch, bg="white", relief=SUNKEN, bd=1)
+        canvas.pack(padx=12, pady=(10, 6), fill=BOTH, expand=True)
+
+        xs = [s[0] for s in segments] + [s[2] for s in segments]
+        ys = [s[1] for s in segments] + [s[3] for s in segments]
+        b_minx, b_maxx = min(xs), max(xs)
+        b_miny, b_maxy = min(ys), max(ys)
+        bw = max(1e-4, b_maxx - b_minx)
+        bh = max(1e-4, b_maxy - b_miny)
+        pad = 24
+        sc = min((cw - 2 * pad) / bw, (ch - 2 * pad) / bh)
+        ox = (cw - bw * sc) / 2.0
+        oy = (ch - bh * sc) / 2.0
+
+        def to_px(x, y):
+            return ox + (x - b_minx) * sc, oy + (b_maxy - y) * sc
+
+        u = self.units.get()
+        us = self.units_scale
+        stat_text = (
+            "Cut: %.1f %s  |  Engrave: %.1f %s  |  G-Code: %.1f %s  |  Rapid: %.1f %s  (%d segments)"
+            % (
+                stats["cut_in"] * us, u,
+                stats["engrave_in"] * us, u,
+                stats["gcode_in"] * us, u,
+                stats["rapid_in"] * us, u,
+                len(segments),
+            )
+        )
+        Label(win, text=stat_text).pack()
+
+        ctrl = Frame(win, padx=10, pady=6)
+        ctrl.pack(fill=X)
+
+        step_var = IntVar(value=len(segments))
+        playing = [False]
+        color_map = {"rapid": "gray65", "veng": "blue", "vcut": "red", "gcode": "green"}
+
+        def redraw(_evt=None):
+            canvas.delete("all")
+            limit = int(step_var.get())
+            last_px = None
+            for i in range(limit):
+                x0, y0, x1, y1, kind = segments[i]
+                px0, py0 = to_px(x0, y0)
+                px1, py1 = to_px(x1, y1)
+                if kind == "rapid":
+                    canvas.create_line(px0, py0, px1, py1, fill=color_map[kind], dash=(3, 3), width=1)
+                else:
+                    canvas.create_line(px0, py0, px1, py1, fill=color_map[kind], width=2)
+                last_px = (px1, py1)
+            if last_px:
+                r = 5
+                canvas.create_oval(last_px[0] - r, last_px[1] - r, last_px[0] + r, last_px[1] + r, fill="orange", outline="black")
+
+        def tick():
+            if not playing[0] or not win.winfo_exists():
+                return
+            cur = int(step_var.get())
+            step_inc = max(1, len(segments) // 120)
+            if cur >= len(segments):
+                playing[0] = False
+                play_btn.configure(text="Play")
+                return
+            step_var.set(min(len(segments), cur + step_inc))
+            redraw()
+            win.after(30, tick)
+
+        def toggle_play():
+            if playing[0]:
+                playing[0] = False
+                play_btn.configure(text="Play")
+            else:
+                if int(step_var.get()) >= len(segments):
+                    step_var.set(0)
+                playing[0] = True
+                play_btn.configure(text="Pause")
+                tick()
+
+        play_btn = Button(ctrl, text="Play", command=toggle_play, width=8)
+        play_btn.pack(side=LEFT, padx=4)
+        Scale(ctrl, from_=0, to=len(segments), orient=HORIZONTAL, variable=step_var, command=redraw, showvalue=True).pack(side=LEFT, fill=X, expand=True, padx=6)
+        Button(ctrl, text="Close", command=win.destroy, width=8).pack(side=RIGHT, padx=4)
+        redraw()
+
+    # --- 17. Job Log & CO2 Tube Hour Counter ---
+    def JOB_Log_Window(self):
+        if self.GUI_Disabled:
+            return
+        win = Toplevel(self.master)
+        win.title("Job Log & CO2 Tube Hours")
+        win.geometry("680x420")
+        win.grab_set()
+
+        top = Frame(win, padx=12, pady=8)
+        top.pack(fill=X)
+
+        tube_var = StringVar()
+
+        def refresh_tube():
+            hrs = self.extras.get_tube_hours()
+            tube_var.set("Cumulative CO2 Tube Firing Time:  %.2f hours  (%.1f minutes)" % (hrs, hrs * 60.0))
+
+        refresh_tube()
+        Label(top, textvariable=tube_var, font=("Helvetica", 12, "bold")).pack(side=LEFT)
+
+        def set_tube_hours():
+            val = tkinter.simpledialog.askfloat(
+                "Set CO2 Tube Hours",
+                "Enter cumulative tube hours (e.g. 0 when installing a new tube):",
+                parent=win,
+                minvalue=0.0,
+                initialvalue=round(self.extras.get_tube_hours(), 2),
+            )
+            if val is not None:
+                self.extras.set_tube_hours(val)
+                refresh_tube()
+
+        Button(top, text="Set / Reset Hours", command=set_tube_hours).pack(side=RIGHT)
+
+        mid = Frame(win, padx=12, pady=4)
+        mid.pack(fill=BOTH, expand=True)
+        sb = Scrollbar(mid)
+        sb.pack(side=RIGHT, fill=Y)
+        lb = Listbox(mid, yscrollcommand=sb.set, font=("Courier", 11))
+        lb.pack(side=LEFT, fill=BOTH, expand=True)
+        sb.configure(command=lb.yview)
+
+        def refresh_log():
+            lb.delete(0, END)
+            entries = self.extras.get_job_log()
+            if not entries:
+                lb.insert(END, "No completed laser jobs recorded yet.")
+                return
+            for e in entries:
+                dur = float(e.get("duration_sec", 0.0))
+                m, s = divmod(int(dur), 60)
+                line = "%s | %02d:%02d | %-14s | %-20s | %s" % (
+                    e.get("timestamp", ""),
+                    m, s,
+                    e.get("operation", "")[:14],
+                    e.get("file", "")[:20],
+                    e.get("dial_note", "") or e.get("speeds", ""),
+                )
+                lb.insert(END, line)
+
+        refresh_log()
+
+        bot = Frame(win, padx=12, pady=8)
+        bot.pack(fill=X)
+
+        def clear_log():
+            if tkinter.messagebox.askyesno("Clear Job Log", "Clear all job history entries? (Tube hours will be kept.)", parent=win):
+                self.extras.clear_job_log()
+                refresh_log()
+
+        Button(bot, text="Clear History", command=clear_log).pack(side=LEFT)
+        Button(bot, text="Close", command=win.destroy, width=10).pack(side=RIGHT)
         ################################################################################
         
         
