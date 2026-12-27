@@ -18,8 +18,8 @@
 
 """
 app_name = "K40 Whisperer"
-version = '0.71'
-title_text = app_name+" V"+version
+version = '0.72'
+title_text = app_name+" V"+version+" (WIP macOS Fork)"
 
 import sys
 from math import *
@@ -35,6 +35,8 @@ from ecoords import ECoord
 from convex_hull import hull2D
 from embedded_images import K40_Whisperer_Images
 import k40_extensions
+import k40_mcp_bridge
+import json
 
 import inkex
 import simplestyle
@@ -361,6 +363,23 @@ class Application(Frame):
         self.prefire_prompt = BooleanVar()
         self.active_dial_note = ""
         self._job_send_start = None
+
+        # Reference Photo Underlay (visual-only sublayer, never sent to laser)
+        self.ref_img_pil = None
+        self.ref_img_path = ""
+        self.ref_img_visible = BooleanVar()
+        self.ref_img_x_in = 0.0
+        self.ref_img_y_in = 0.0
+        self.ref_img_w_in = 4.0
+        self.ref_img_h_in = 4.0
+        self.ref_img_opacity = 0.5
+        self.ref_img_rotation = 0
+        self._ref_tk_image = None
+        self._ref_cache_key = None
+
+        # Tier 2 MCP GUI Bridge (opt-in, localhost only)
+        self.mcp_bridge_enabled = BooleanVar()
+        self.mcp_bridge = None
         
         ###########################################################################
         #                         INITILIZE VARIABLES                             #
@@ -488,6 +507,10 @@ class Application(Frame):
         self.tab_spacing.set("50.0")
         self.auto_reload.set(0)
         self.prefire_prompt.set(1 if self.extras.get_prefire_enabled() else 0)
+        self.ref_img_visible.set(1)
+        self.mcp_bridge_enabled.set(1 if self.extras.get_mcp_bridge_enabled() else 0)
+        if self.mcp_bridge_enabled.get():
+            self.master.after(200, self._start_mcp_bridge)
         
         self.laserX    = 0.0
         self.laserY    = 0.0
@@ -874,6 +897,7 @@ class Application(Frame):
         top_View.add_checkbutton(label = "Show G-Code Paths"  ,   variable=self.include_Gcde ,command= self.menu_View_Refresh)
         top_View.add_separator()
         top_View.add_checkbutton(label = "Show Time Estimates",   variable=self.include_Time ,command= self.menu_View_Refresh)
+        top_View.add_checkbutton(label = "Show Reference Photo",  variable=self.ref_img_visible, command=self.menu_View_Refresh)
         top_View.add_checkbutton(label = "Zoom to Design Size",   variable=self.zoom2image   ,command= self.menu_View_Refresh)
 
         #top_View.add_separator()
@@ -892,6 +916,7 @@ class Application(Frame):
         top_Tools.add("command", label = "Loop Trace Design Boundary", command = self.Loop_Trace_Eng, accelerator="Command-Shift-t")
         top_Tools.add_checkbutton(label = "Click-to-Move on Canvas", variable=self.click_to_move_mode, command=self.toggle_click_to_move)
         top_Tools.add("command", label = "Saved Jig Positions...", command = self.JIG_Positions_Window)
+        top_Tools.add("command", label = "Reference Photo Overlay...", command = self.REF_Photo_Window)
         top_Tools.add_separator()
         top_Tools.add("command", label = "Grid Array (Repeat Design)...", command = self.GRID_Array_Window)
         top_Tools.add("command", label = "Resize Design...", command = self.RESIZE_Design_Window)
@@ -919,14 +944,20 @@ class Application(Frame):
         top_Settings.add("command", label = "Cut Quality (Kerf / Overcut / Tabs)...", command = self.CUT_Quality_Window)
         top_Settings.add_separator()
         top_Settings.add_checkbutton(label = "Pre-Fire Safety Prompt", variable=self.prefire_prompt, command=self.toggle_prefire_prompt)
+        top_Settings.add_checkbutton(label = "Enable MCP GUI Bridge", variable=self.mcp_bridge_enabled, command=self.toggle_mcp_bridge)
+        top_Settings.add("command", label = "MCP Bridge Settings...", command = self.MCP_Settings_Window)
+        top_Settings.add_separator()
         top_Settings.add_checkbutton(label = "Advanced Settings", variable=self.advanced ,command= self.menu_View_Refresh, accelerator="F6")
         
         self.menuBar.add("cascade", label="Settings", menu=top_Settings)
         
         top_Help = Menu(self.menuBar, tearoff=0)
-        top_Help.add("command", label = "About (e-mail)", command = self.menu_Help_About)
-        top_Help.add("command", label = "K40 Whisperer Web Page", command = self.menu_Help_Web)
-        top_Help.add("command", label = "Manual (Web Page)", command = self.menu_Help_Manual)
+        top_Help.add("command", label = "About K40 Whisperer (WIP Fork)", command = self.menu_Help_About)
+        top_Help.add("command", label = "Fork Features & Quick Guide", command = self.menu_Help_Fork_Guide)
+        top_Help.add("command", label = "Fork Repository (GitHub)", command = self.menu_Help_Fork_Web)
+        top_Help.add_separator()
+        top_Help.add("command", label = "Original K40 Whisperer Web Page (Scorchworks)", command = self.menu_Help_Web)
+        top_Help.add("command", label = "Original Manual (Scorchworks)", command = self.menu_Help_Manual)
         self.menuBar.add("cascade", label="Help", menu=top_Help)
 
         self.master.config(menu=self.menuBar)
@@ -1171,6 +1202,7 @@ class Application(Frame):
 
     def Quit_Click(self, event):
         self.statusMessage.set("Exiting!")
+        self._stop_mcp_bridge()
         self.Release_USB
         root.destroy()
 
@@ -4449,36 +4481,87 @@ class Application(Frame):
         self.set_gui("normal")
         self.menu_View_Refresh()
 
-    def do_about_dialog(self):
+    def _build_about_text(self):
         tk_version = root.tk.call('info', 'patchlevel')
-        about = "K40 Whisperer Version %s\n\n" %(version)
-        about = about + "By Scorch.\n"
-        about = about + "\163\143\157\162\143\150\100\163\143\157\162"
-        about = about + "\143\150\167\157\162\153\163\056\143\157\155\n"
-        about = about + "https://www.scorchworks.com\n\n"
-        about = about + "Packed for macOS by Ricardo Sanz\n"
-        about = about + "https://ricardosa.nz\n\n"
-        about = about + "Tk version: " + tk_version + "\n\n"
         try:
-            python_version = "%d.%d.%d" %(sys.version_info.major,sys.version_info.minor,sys.version_info.micro)
-        except:
+            python_version = "%d.%d.%d" % (
+                sys.version_info.major,
+                sys.version_info.minor,
+                sys.version_info.micro,
+            )
+        except Exception:
             python_version = ""
-        about = about + "Python "+python_version+" (%d bit)" %(struct.calcsize("P") * 8)
-        tkinter.messagebox.showinfo("About K40 Whisperer",about)
+        return (
+            "K40 Whisperer Version %s (WIP macOS Fork)\n\n"
+            "WARNING: Work in Progress — not yet tested on K40 hardware.\n"
+            "This is a community fork of the original Scorchworks K40 Whisperer.\n"
+            "Fork repo: https://github.com/Michione/K40-Whisperer-macOS\n\n"
+            "Original K40 Whisperer by Scorch\n"
+            "\163\143\157\162\143\150\100\163\143\157\162\143\150\167\157\162\153\163\056\143\157\155\n"
+            "https://www.scorchworks.com\n\n"
+            "Original macOS packaging by Ricardo Sanz\n"
+            "https://ricardosa.nz\n\n"
+            "Tk version: %s\n"
+            "Python %s (%d bit)"
+        ) % (version, tk_version, python_version, struct.calcsize("P") * 8)
+
+    def do_about_dialog(self):
+        tkinter.messagebox.showinfo("About K40 Whisperer (WIP Fork)", self._build_about_text())
 
     def menu_Help_About(self):
-        application="K40 Whisperer"
-        about = "%s Version %s\n\n" %(application,version)
-        about = about + "By Scorch.\n"
-        about = about + "\163\143\157\162\143\150\100\163\143\157\162"
-        about = about + "\143\150\167\157\162\153\163\056\143\157\155\n"
-        about = about + "https://www.scorchworks.com/\n\n"
-        try:
-            python_version = "%d.%d.%d" %(sys.version_info.major,sys.version_info.minor,sys.version_info.micro)
-        except:
-            python_version = ""
-        about = about + "Python "+python_version+" (%d bit)" %(struct.calcsize("P") * 8)
-        message_box("About %s" %(application),about)
+        message_box("About K40 Whisperer (WIP Fork)", self._build_about_text())
+
+    def menu_Help_Fork_Web(self):
+        webbrowser.open_new(r"https://github.com/Michione/K40-Whisperer-macOS")
+
+    def menu_Help_Fork_Guide(self):
+        win = Toplevel(self.master)
+        win.title("K40 Whisperer V%s — WIP Fork Quick Guide" % version)
+        win.resizable(1, 1)
+        frame = Frame(win, padx=12, pady=10)
+        frame.pack(fill=BOTH, expand=True)
+
+        guide = (
+            "K40 Whisperer V%s — WIP macOS Fork\n"
+            "==================================================\n"
+            "NOTICE: Work in progress, not yet hardware-tested.\n"
+            "Based on Scorchworks K40 Whisperer & rsre/K40-Whisperer-macOS.\n\n"
+            "ALIGNMENT & FRAMING (LASER ALWAYS OFF)\n"
+            "  • Tools → Trace Design Boundary (⌘T): Choose Contour (Hull) or\n"
+            "    Square Frame, with optional Continuous Loop for alignment.\n"
+            "  • Tools → Loop Trace Design Boundary (⌘⇧T): One-click loop.\n"
+            "    Press Pause / Stop or Esc to stop.\n"
+            "  • Tools → Click-to-Move on Canvas: Click anywhere on the bed\n"
+            "    preview to rapid-move the laser head there.\n"
+            "  • Tools → Saved Jig Positions...: Save repeatable (X, Y) jigs.\n"
+            "  • Tools → Reference Photo Overlay...: Place a real workpiece\n"
+            "    photo behind your design (visual only, never sent to laser).\n\n"
+            "CUT QUALITY (VECTOR CUT)\n"
+            "  • Settings → Cut Quality (Kerf / Overcut / Tabs)...:\n"
+            "    Apply kerf offset, closed-loop overcut, and uncut tabs/bridges.\n\n"
+            "WORKFLOW & BATCHING\n"
+            "  • Tools → Grid Array...: Repeat vector & raster designs in a grid.\n"
+            "  • Tools → Resize Design...: Exact width/height scaling.\n"
+            "  • File → Auto-Reload on File Change: Reloads on Inkscape save.\n"
+            "  • File → Open Recent: Reopen your last 10 files.\n\n"
+            "SAFETY, PRESETS & MCP\n"
+            "  • Tools → Material Presets (Dial Notes)...: Save speeds, passes,\n"
+            "    halftone, and manual K40 power dial / mA reminders.\n"
+            "  • Settings → Pre-Fire Safety Prompt: Checklist before firing.\n"
+            "  • Settings → Enable MCP GUI Bridge / MCP Bridge Settings...:\n"
+            "    Opt-in localhost bridge for src/k40_mcp_server.py\n"
+            "    (laser firing is never exposed over MCP).\n"
+        ) % version
+
+        scrollbar = Scrollbar(frame)
+        scrollbar.pack(side=RIGHT, fill=Y)
+        txt = Text(frame, width=66, height=28, bg="white", fg="black", yscrollcommand=scrollbar.set)
+        txt.insert("1.0", guide)
+        txt.configure(state="disabled")
+        txt.pack(side=LEFT, fill=BOTH, expand=True)
+        scrollbar.configure(command=txt.yview)
+
+        Button(win, text="Close", command=win.destroy, width=12).pack(pady=(0, 10))
 
     def menu_Help_Web(self):
         webbrowser.open_new(r"https://www.scorchworks.com/K40whisperer/k40whisperer.html")
@@ -5100,6 +5183,37 @@ class Application(Frame):
             self.segID.append( self.PreviewCanvas.create_rectangle(
                             x_lft, y_bot, x_rgt, y_top, fill="gray80", outline="gray80", width = 0) )
         self._canvas_bed_bounds = (x_lft, x_rgt, y_top, y_bot, maxx, -miny)
+
+        ######################################
+        ###    Plot Reference Photo Layer  ###
+        ######################################
+        if self.ref_img_pil is not None and self.ref_img_visible.get():
+            try:
+                pw = max(1, int(round(self.ref_img_w_in / self.PlotScale)))
+                ph = max(1, int(round(self.ref_img_h_in / self.PlotScale)))
+                # Cap extreme zoom sizes to keep memory/rendering fast
+                max_dim = 4096
+                if pw <= max_dim and ph <= max_dim:
+                    cache_key = (id(self.ref_img_pil), pw, ph, round(self.ref_img_opacity, 2), self.ref_img_rotation)
+                    if cache_key != self._ref_cache_key:
+                        rendered = k40_extensions.render_reference_photo(
+                            self.ref_img_pil,
+                            pw,
+                            ph,
+                            opacity=self.ref_img_opacity,
+                            rotation_deg=self.ref_img_rotation,
+                        )
+                        self._ref_tk_image = ImageTk.PhotoImage(rendered)
+                        self._ref_cache_key = cache_key
+                    rx = x_lft + self.ref_img_x_in / self.PlotScale
+                    ry = y_top + self.ref_img_y_in / self.PlotScale
+                    self.segID.append(
+                        self.PreviewCanvas.create_image(
+                            rx, ry, image=self._ref_tk_image, anchor=NW, tags="RefImage"
+                        )
+                    )
+            except Exception:
+                debug_message(traceback.format_exc())
 
 
         ######################################
@@ -6667,6 +6781,556 @@ class Application(Frame):
         lines.append("")
         lines.append("Proceed to fire laser?")
         return tkinter.messagebox.askyesno("Pre-Fire Safety Check", "\n".join(lines))
+
+    # --- 10. Reference Photo Overlay (Visual-Only Sublayer) ---
+    def REF_Photo_Window(self):
+        if self.GUI_Disabled:
+            return
+        win = Toplevel(self.master)
+        win.title("Reference Photo Overlay (Sublayer)")
+        win.resizable(0, 0)
+        win.grab_set()
+
+        frame = Frame(win, padx=14, pady=12)
+        frame.pack(fill=BOTH, expand=True)
+        u = self.units.get()
+        scale = self.units_scale
+
+        file_lbl_var = StringVar(
+            value=os.path.basename(self.ref_img_path) if self.ref_img_path else "(No photo loaded)"
+        )
+        x_var = StringVar(value="%.2f" % (self.ref_img_x_in * scale))
+        y_var = StringVar(value="%.2f" % (self.ref_img_y_in * scale))
+        w_var = StringVar(value="%.2f" % (self.ref_img_w_in * scale))
+        h_var = StringVar(value="%.2f" % (self.ref_img_h_in * scale))
+        rot_var = StringVar(value=str(self.ref_img_rotation))
+        lock_var = BooleanVar(value=True)
+        opacity_var = IntVar(value=int(round(self.ref_img_opacity * 100)))
+
+        aspect = [self.ref_img_w_in / max(1e-6, self.ref_img_h_in)]
+        updating = [False]
+
+        def _update_aspect_from_image():
+            if self.ref_img_pil is None:
+                return
+            iw, ih = self.ref_img_pil.size
+            if int(rot_var.get()) % 180 != 0:
+                iw, ih = ih, iw
+            aspect[0] = float(iw) / max(1.0, float(ih))
+
+        def on_w_change(*_):
+            if updating[0] or not lock_var.get():
+                return
+            try:
+                nv = float(w_var.get())
+                if nv > 0:
+                    updating[0] = True
+                    h_var.set("%.2f" % (nv / aspect[0]))
+            except Exception:
+                pass
+            finally:
+                updating[0] = False
+
+        def on_h_change(*_):
+            if updating[0] or not lock_var.get():
+                return
+            try:
+                nv = float(h_var.get())
+                if nv > 0:
+                    updating[0] = True
+                    w_var.set("%.2f" % (nv * aspect[0]))
+            except Exception:
+                pass
+            finally:
+                updating[0] = False
+
+        trace_variable(w_var, on_w_change)
+        trace_variable(h_var, on_h_change)
+
+        def load_photo():
+            init_dir = os.path.dirname(self.ref_img_path) if self.ref_img_path else os.path.dirname(self.DESIGN_FILE)
+            if not os.path.isdir(init_dir):
+                init_dir = self.HOME_DIR
+            path = askopenfilename(
+                parent=win,
+                title="Select Reference Photo of Workpiece",
+                filetypes=[
+                    ("Image Files", ("*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp", "*.tif", "*.tiff", "*.gif")),
+                    ("All Files", "*"),
+                ],
+                initialdir=init_dir,
+            )
+            if not path or not os.path.isfile(path):
+                return
+            try:
+                self.ref_img_pil = k40_extensions.load_reference_photo(path)
+                self.ref_img_path = path
+                self._ref_cache_key = None
+                self.ref_img_visible.set(1)
+                file_lbl_var.set(os.path.basename(path))
+                _update_aspect_from_image()
+                # Default to a sensible physical width (100 mm or 4 in) preserving photo aspect ratio
+                default_w_in = 100.0 / 25.4
+                self.ref_img_w_in = default_w_in
+                self.ref_img_h_in = default_w_in / aspect[0]
+                updating[0] = True
+                w_var.set("%.2f" % (self.ref_img_w_in * scale))
+                h_var.set("%.2f" % (self.ref_img_h_in * scale))
+                updating[0] = False
+                self.menu_View_Refresh()
+            except Exception as e:
+                message_box("Reference Photo", "Could not open image:\n%s" % e)
+
+        def clear_photo():
+            self.ref_img_pil = None
+            self.ref_img_path = ""
+            self._ref_tk_image = None
+            self._ref_cache_key = None
+            file_lbl_var.set("(No photo loaded)")
+            self.menu_View_Refresh()
+
+        def apply_settings(_evt=None):
+            try:
+                self.ref_img_x_in = float(x_var.get()) / scale
+                self.ref_img_y_in = float(y_var.get()) / scale
+                nw = float(w_var.get()) / scale
+                nh = float(h_var.get()) / scale
+                if nw > 0 and nh > 0:
+                    self.ref_img_w_in = nw
+                    self.ref_img_h_in = nh
+                self.ref_img_rotation = int(rot_var.get()) % 360
+                self.ref_img_opacity = opacity_var.get() / 100.0
+                self._ref_cache_key = None
+                self.menu_View_Refresh()
+            except Exception:
+                pass
+
+        def align_to_head():
+            # Place photo top-left at current laser head position
+            bx_in = (float(self.LaserXsize.get()) / scale - self.laserX) if self.HomeUR.get() else self.laserX
+            by_in = -self.laserY
+            x_var.set("%.2f" % (bx_in * scale))
+            y_var.set("%.2f" % (by_in * scale))
+            apply_settings()
+
+        def fit_to_bed():
+            bed_w_in = float(self.LaserXsize.get()) / scale
+            bed_h_in = float(self.LaserYsize.get()) / scale
+            x_var.set("0.00")
+            y_var.set("0.00")
+            updating[0] = True
+            w_var.set("%.2f" % (bed_w_in * scale))
+            h_var.set("%.2f" % (bed_h_in * scale))
+            updating[0] = False
+            apply_settings()
+
+        def on_rot_change():
+            _update_aspect_from_image()
+            if lock_var.get():
+                try:
+                    nw = float(w_var.get())
+                    if nw > 0:
+                        updating[0] = True
+                        h_var.set("%.2f" % (nw / aspect[0]))
+                        updating[0] = False
+                except Exception:
+                    pass
+            apply_settings()
+
+        Label(frame, textvariable=file_lbl_var, anchor=W).grid(row=0, column=0, columnspan=3, sticky=W, pady=(0, 6))
+        Button(frame, text="Load Photo...", command=load_photo, width=12).grid(row=1, column=0, padx=3, pady=4)
+        Button(frame, text="Clear Photo", command=clear_photo, width=12).grid(row=1, column=1, padx=3, pady=4)
+        Checkbutton(frame, text="Visible", variable=self.ref_img_visible, command=self.menu_View_Refresh).grid(row=1, column=2, sticky=W)
+
+        Label(frame, text="Width (%s):" % u).grid(row=2, column=0, sticky=E, pady=4)
+        Entry(frame, textvariable=w_var, width=10, justify="center").grid(row=2, column=1, padx=4)
+        Checkbutton(frame, text="Lock Aspect", variable=lock_var).grid(row=2, column=2, sticky=W)
+
+        Label(frame, text="Height (%s):" % u).grid(row=3, column=0, sticky=E, pady=4)
+        Entry(frame, textvariable=h_var, width=10, justify="center").grid(row=3, column=1, padx=4)
+
+        Label(frame, text="Bed X (%s):" % u).grid(row=4, column=0, sticky=E, pady=4)
+        Entry(frame, textvariable=x_var, width=10, justify="center").grid(row=4, column=1, padx=4)
+        Button(frame, text="Snap to Head", command=align_to_head, width=12).grid(row=4, column=2, padx=3)
+
+        Label(frame, text="Bed Y (%s):" % u).grid(row=5, column=0, sticky=E, pady=4)
+        Entry(frame, textvariable=y_var, width=10, justify="center").grid(row=5, column=1, padx=4)
+        Button(frame, text="Fit Full Bed", command=fit_to_bed, width=12).grid(row=5, column=2, padx=3)
+
+        Label(frame, text="Rotation:").grid(row=6, column=0, sticky=E, pady=4)
+        rot_frame = Frame(frame)
+        rot_frame.grid(row=6, column=1, columnspan=2, sticky=W)
+        for deg in ("0", "90", "180", "270"):
+            Radiobutton(rot_frame, text="%s°" % deg, variable=rot_var, value=deg, command=on_rot_change).pack(side=LEFT)
+
+        Label(frame, text="Opacity (%):").grid(row=7, column=0, sticky=E, pady=4)
+        Scale(
+            frame, from_=10, to=100, orient=HORIZONTAL, variable=opacity_var,
+            command=apply_settings, length=180
+        ).grid(row=7, column=1, columnspan=2, sticky=W)
+
+        Label(frame, text="Visual guide only — never sent to the laser.").grid(row=8, column=0, columnspan=3, pady=(6, 4))
+
+        Button(frame, text="Apply", command=apply_settings, width=10).grid(row=9, column=0, pady=6)
+        Button(frame, text="Close", command=lambda: (apply_settings(), win.destroy()), width=10).grid(row=9, column=1, columnspan=2, pady=6)
+
+    # --- 11. Tier 2 MCP GUI Bridge (Toggleable in Settings) ---
+    def _start_mcp_bridge(self):
+        if self.mcp_bridge is not None and self.mcp_bridge.is_running:
+            return True
+        port = self.extras.get_mcp_bridge_port()
+        try:
+            self.mcp_bridge = k40_mcp_bridge.MCPGuiBridge(
+                self._dispatch_mcp_action, host="127.0.0.1", port=port
+            )
+            self.mcp_bridge.start()
+            self.master.after(100, self._poll_mcp_bridge)
+            self.statusMessage.set("MCP GUI Bridge listening on 127.0.0.1:%d (laser-off only)" % port)
+            self.statusbar.configure(bg="light green")
+            return True
+        except Exception as exc:
+            self.mcp_bridge = None
+            self.mcp_bridge_enabled.set(0)
+            self.extras.set_mcp_bridge_enabled(False)
+            self.statusMessage.set("Failed to start MCP Bridge on port %d: %s" % (port, exc))
+            self.statusbar.configure(bg="red")
+            return False
+
+    def _stop_mcp_bridge(self):
+        if self.mcp_bridge is not None:
+            try:
+                self.mcp_bridge.stop()
+            except Exception:
+                pass
+            self.mcp_bridge = None
+
+    def _poll_mcp_bridge(self):
+        if self.mcp_bridge is None or not self.mcp_bridge.is_running:
+            return
+        try:
+            self.mcp_bridge.process_pending()
+        except Exception:
+            debug_message(traceback.format_exc())
+        self.master.after(100, self._poll_mcp_bridge)
+
+    def toggle_mcp_bridge(self):
+        enabled = bool(self.mcp_bridge_enabled.get())
+        self.extras.set_mcp_bridge_enabled(enabled)
+        if enabled:
+            self._start_mcp_bridge()
+        else:
+            self._stop_mcp_bridge()
+            self.statusMessage.set("MCP GUI Bridge stopped.")
+            self.statusbar.configure(bg="white")
+
+    def MCP_Settings_Window(self):
+        if self.GUI_Disabled:
+            return
+        win = Toplevel(self.master)
+        win.title("MCP Bridge Settings (Tier 2)")
+        win.resizable(0, 0)
+        win.grab_set()
+
+        frame = Frame(win, padx=14, pady=12)
+        frame.pack(fill=BOTH, expand=True)
+
+        port_var = StringVar(value=str(self.extras.get_mcp_bridge_port()))
+        status_var = StringVar()
+
+        def refresh_status():
+            if self.mcp_bridge is not None and self.mcp_bridge.is_running:
+                status_var.set("Running on 127.0.0.1:%d" % self.mcp_bridge.port)
+            else:
+                status_var.set("Stopped")
+
+        def on_toggle():
+            self.toggle_mcp_bridge()
+            refresh_status()
+
+        def apply_port():
+            try:
+                new_port = int(port_var.get().strip())
+                self.extras.set_mcp_bridge_port(new_port)
+            except Exception as exc:
+                message_box("MCP Bridge", "Invalid port: %s" % exc)
+                return
+            if self.mcp_bridge_enabled.get():
+                self._stop_mcp_bridge()
+                self._start_mcp_bridge()
+            refresh_status()
+
+        refresh_status()
+
+        Checkbutton(
+            frame,
+            text="Enable MCP GUI Bridge (localhost only)",
+            variable=self.mcp_bridge_enabled,
+            command=on_toggle,
+        ).grid(row=0, column=0, columnspan=3, sticky=W, pady=(0, 6))
+
+        Label(frame, text="Status:").grid(row=1, column=0, sticky=E, pady=3)
+        Label(frame, textvariable=status_var, anchor=W).grid(row=1, column=1, columnspan=2, sticky=W, padx=6)
+
+        Label(frame, text="Localhost Port:").grid(row=2, column=0, sticky=E, pady=3)
+        Entry(frame, textvariable=port_var, width=10, justify="center").grid(row=2, column=1, sticky=W, padx=6)
+        Button(frame, text="Save Port", command=apply_port).grid(row=2, column=2, padx=4)
+
+        server_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "k40_mcp_server.py"))
+        cfg_snippet = json.dumps({
+            "mcpServers": {
+                "k40-whisperer": {
+                    "command": sys.executable,
+                    "args": [server_path],
+                }
+            }
+        }, indent=2)
+
+        Label(frame, text="MCP Client Config Snippet:").grid(row=3, column=0, columnspan=3, sticky=W, pady=(10, 2))
+        txt = Text(frame, width=54, height=8, bg="white", fg="black", insertbackground="black")
+        txt.insert("1.0", cfg_snippet)
+        txt.configure(state="disabled")
+        txt.grid(row=4, column=0, columnspan=3, pady=4)
+
+        Label(frame, text="Safety: Laser firing is never exposed over MCP (laser-off alignment only).").grid(
+            row=5, column=0, columnspan=3, sticky=W, pady=(4, 6)
+        )
+
+        def copy_cfg():
+            self.master.clipboard_clear()
+            self.master.clipboard_append(cfg_snippet)
+            self.statusMessage.set("Copied MCP client config to clipboard.")
+
+        Button(frame, text="Copy Config", command=copy_cfg, width=12).grid(row=6, column=0, pady=4)
+        Button(frame, text="Close", command=win.destroy, width=10).grid(row=6, column=2, pady=4)
+
+    def _dispatch_mcp_action(self, action, params):
+        """Execute a safe MCP bridge action on the Tk main thread."""
+        scale = self.units_scale
+        u = self.units.get()
+
+        if action == "status":
+            xmin, xmax, ymin, ymax = self.Get_Design_Bounds()
+            return {
+                "design_file": self.DESIGN_FILE,
+                "units": u,
+                "design_size": {
+                    "width": round((xmax - xmin) * scale, 2),
+                    "height": round((ymax - ymin) * scale, 2),
+                },
+                "head_position": {
+                    "x": round(self.laserX * scale, 2),
+                    "y": round(-self.laserY * scale, 2),
+                },
+                "laser_initialized": self.k40 is not None,
+                "busy": bool(self.GUI_Disabled),
+                "feeds": {
+                    "raster": self.Reng_feed.get(),
+                    "vector_engrave": self.Veng_feed.get(),
+                    "vector_cut": self.Vcut_feed.get(),
+                },
+                "passes": {
+                    "raster": self.Reng_passes.get(),
+                    "vector_engrave": self.Veng_passes.get(),
+                    "vector_cut": self.Vcut_passes.get(),
+                },
+                "cut_quality": {
+                    "kerf_offset": self.kerf_offset.get(),
+                    "cut_overcut": self.cut_overcut.get(),
+                    "tab_width": self.tab_width.get(),
+                    "tab_spacing": self.tab_spacing.get(),
+                },
+                "active_dial_note": self.active_dial_note,
+                "reference_photo": self.ref_img_path or None,
+            }
+
+        if action == "stop":
+            self.stop[0] = True
+            if self.k40 is not None:
+                try:
+                    self.k40.e_stop()
+                except Exception:
+                    pass
+            return {"stopped": True}
+
+        if self.GUI_Disabled:
+            raise RuntimeError("K40 Whisperer is currently busy with an active operation.")
+
+        if action == "load_design":
+            path = params.get("path", "")
+            if not path or not os.path.isfile(path):
+                raise FileNotFoundError("Design file not found: %s" % path)
+            self.open_recent_file(path)
+            return {"loaded": os.path.abspath(path)}
+
+        if action == "reload_design":
+            self.menu_Reload_Design()
+            return {"reloaded": self.DESIGN_FILE}
+
+        if action == "apply_preset":
+            name = params.get("name", "")
+            matches = [p for p in self.extras.get_material_presets() if p.get("name") == name]
+            if not matches:
+                raise ValueError("Preset not found: %s" % name)
+            p = matches[0]
+            self.Reng_feed.set(p.get("reng_feed", "150"))
+            self.Veng_feed.set(p.get("veng_feed", "40"))
+            self.Vcut_feed.set(p.get("vcut_feed", "10"))
+            self.Reng_passes.set(p.get("reng_passes", "1"))
+            self.Veng_passes.set(p.get("veng_passes", "1"))
+            self.Vcut_passes.set(p.get("vcut_passes", "1"))
+            self.halftone.set(1 if p.get("halftone", 0) else 0)
+            self.active_dial_note = p.get("dial_note", "")
+            self.menu_View_Refresh()
+            self.statusMessage.set("MCP loaded preset '%s' — %s" % (name, self.active_dial_note))
+            self.statusbar.configure(bg="light yellow")
+            return {"applied": p}
+
+        if action == "set_cut_quality":
+            for key, var in (
+                ("kerf_offset", self.kerf_offset),
+                ("cut_overcut", self.cut_overcut),
+                ("tab_width", self.tab_width),
+                ("tab_spacing", self.tab_spacing),
+            ):
+                if key in params and params[key] is not None:
+                    var.set(str(params[key]))
+            return {
+                "kerf_offset": self.kerf_offset.get(),
+                "cut_overcut": self.cut_overcut.get(),
+                "tab_width": self.tab_width.get(),
+                "tab_spacing": self.tab_spacing.get(),
+            }
+
+        if action == "apply_grid_array":
+            rows = max(1, int(params.get("rows", 1)))
+            cols = max(1, int(params.get("cols", 1)))
+            xgap_in = float(params.get("x_gap", 5.0)) / scale
+            ygap_in = float(params.get("y_gap", 5.0)) / scale
+            xmin, xmax, ymin, ymax = self.Get_Design_Bounds()
+            w_in, h_in = xmax - xmin, ymax - ymin
+            if w_in <= 0 and h_in <= 0:
+                raise RuntimeError("No design loaded.")
+            dx_in, dy_in = w_in + xgap_in, h_in + ygap_in
+            if self.VcutData.ecoords:
+                self.VcutData.set_ecoords(k40_extensions.apply_grid_array(self.VcutData.ecoords, rows, cols, dx_in, dy_in), data_sorted=False)
+            if self.VengData.ecoords:
+                self.VengData.set_ecoords(k40_extensions.apply_grid_array(self.VengData.ecoords, rows, cols, dx_in, dy_in), data_sorted=False)
+            if self.GcodeData.ecoords:
+                self.GcodeData.set_ecoords(k40_extensions.apply_grid_array(self.GcodeData.ecoords, rows, cols, dx_in, dy_in), data_sorted=False)
+            if self.RengData.image is not None:
+                self.RengData.image = k40_extensions.apply_grid_array_image(
+                    self.RengData.image, rows, cols, xgap_in * self.input_dpi, ygap_in * self.input_dpi
+                )
+                self.wim, self.him = self.RengData.image.size
+                self.RengData.set_ecoords([], data_sorted=False)
+                self.SCALE = 0
+            self.Design_bounds = self.Get_Design_Bounds()
+            self.menu_View_Refresh()
+            return {"rows": rows, "cols": cols}
+
+        if action == "resize_design":
+            xmin, xmax, ymin, ymax = self.Get_Design_Bounds()
+            cur_w = (xmax - xmin) * scale
+            cur_h = (ymax - ymin) * scale
+            if cur_w <= 1e-6 or cur_h <= 1e-6:
+                raise RuntimeError("No design loaded.")
+            w_in_param = params.get("width")
+            h_in_param = params.get("height")
+            if w_in_param is None and h_in_param is None:
+                raise ValueError("Specify width and/or height.")
+            aspect = cur_w / cur_h
+            new_w = float(w_in_param) if w_in_param is not None else float(h_in_param) * aspect
+            new_h = float(h_in_param) if h_in_param is not None else float(w_in_param) / aspect
+            sx, sy = new_w / cur_w, new_h / cur_h
+            if self.VcutData.ecoords:
+                self.VcutData.set_ecoords(k40_extensions.scale_ecoords(self.VcutData.ecoords, sx, sy, xmin, ymax), data_sorted=False)
+            if self.VengData.ecoords:
+                self.VengData.set_ecoords(k40_extensions.scale_ecoords(self.VengData.ecoords, sx, sy, xmin, ymax), data_sorted=False)
+            if self.GcodeData.ecoords:
+                self.GcodeData.set_ecoords(k40_extensions.scale_ecoords(self.GcodeData.ecoords, sx, sy, xmin, ymax), data_sorted=False)
+            if self.RengData.image is not None:
+                self.RengData.image = self.RengData.image.resize((max(1, int(round(self.wim * sx))), max(1, int(round(self.him * sy)))), Image.LANCZOS)
+                self.wim, self.him = self.RengData.image.size
+                self.RengData.set_ecoords([], data_sorted=False)
+                self.SCALE = 0
+            self.Design_bounds = self.Get_Design_Bounds()
+            self.menu_View_Refresh()
+            return {"width": round(new_w, 2), "height": round(new_h, 2), "units": u}
+
+        if action == "load_reference_photo":
+            path = params.get("path", "")
+            if not path or not os.path.isfile(path):
+                raise FileNotFoundError("Photo not found: %s" % path)
+            self.ref_img_pil = k40_extensions.load_reference_photo(path)
+            self.ref_img_path = os.path.abspath(path)
+            self.ref_img_rotation = int(params.get("rotation", 0)) % 360
+            self.ref_img_opacity = max(0.1, min(1.0, float(params.get("opacity", 0.5))))
+            iw, ih = self.ref_img_pil.size
+            if self.ref_img_rotation % 180 != 0:
+                iw, ih = ih, iw
+            aspect = float(iw) / max(1.0, float(ih))
+            w_p = params.get("width")
+            h_p = params.get("height")
+            if w_p is not None and h_p is not None:
+                self.ref_img_w_in = float(w_p) / scale
+                self.ref_img_h_in = float(h_p) / scale
+            elif w_p is not None:
+                self.ref_img_w_in = float(w_p) / scale
+                self.ref_img_h_in = self.ref_img_w_in / aspect
+            elif h_p is not None:
+                self.ref_img_h_in = float(h_p) / scale
+                self.ref_img_w_in = self.ref_img_h_in * aspect
+            else:
+                self.ref_img_w_in = 100.0 / 25.4
+                self.ref_img_h_in = self.ref_img_w_in / aspect
+            self.ref_img_x_in = float(params.get("x", 0.0)) / scale
+            self.ref_img_y_in = float(params.get("y", 0.0)) / scale
+            self.ref_img_visible.set(1)
+            self._ref_cache_key = None
+            self.menu_View_Refresh()
+            return {"loaded": self.ref_img_path}
+
+        if action == "home":
+            self.Home()
+            return {"homed": True}
+
+        if action == "goto_jig":
+            name = params.get("name", "")
+            matches = [p for p in self.extras.get_jig_positions() if p.get("name") == name]
+            if not matches:
+                raise ValueError("Jig position not found: %s" % name)
+            pos = matches[0]
+            x_val, y_val = pos["x"], pos["y"]
+            saved_u = pos.get("units", u)
+            if saved_u != u:
+                factor = 25.4 if (saved_u == "in" and u == "mm") else (1.0 / 25.4)
+                x_val *= factor
+                y_val *= factor
+            self.gotoX.set("%.2f" % x_val)
+            self.gotoY.set("%.2f" % y_val)
+            self.GoTo()
+            return {"jig": name, "x": x_val, "y": y_val, "units": u}
+
+        if action == "rapid_move":
+            dx = float(params.get("dx", 0.0))
+            dy = float(params.get("dy", 0.0))
+            self.Rapid_Move(dx, dy)
+            return {
+                "x": round(self.laserX * scale, 2),
+                "y": round(-self.laserY * scale, 2),
+                "units": u,
+            }
+
+        if action == "trace_boundary":
+            shape = params.get("shape", "hull")
+            if shape in ("hull", "box"):
+                self.trace_shape.set(shape)
+            loop = bool(params.get("loop", True))
+            # Schedule asynchronously so HTTP response returns immediately
+            self.master.after(10, lambda: self.Trace_Eng(loop=loop))
+            return {"started": True, "shape": self.trace_shape.get(), "loop": loop, "laser_on": False}
+
+        raise KeyError("Unknown MCP action: %s" % action)
         ################################################################################
         
         

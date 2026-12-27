@@ -19,6 +19,7 @@ An actively modernized macOS fork of [Scorchworks K40 Whisperer](https://www.sco
 * **Square (Bounding-Box) Frame & Contour (Hull) Frame**: Switch between rectangular bounding-box framing and convex-hull contour framing inside `Tools → Trace Design Boundary` (`⌘T`).
 * **Click-to-Move on Canvas** (`Tools → Click-to-Move on Canvas`): Click anywhere on the bed preview to rapid-move the laser head directly to that point.
 * **Saved Jig Positions** (`Tools → Saved Jig Positions...`): Save repeatable named `(X, Y)` bed coordinates for one-click `Home → GoTo` alignment.
+* **Reference Photo Overlay** (`Tools → Reference Photo Overlay...` / `View → Show Reference Photo`): Load a real photo of your workpiece or bed as a visual-only sublayer behind your design with physical width/height scaling, bed X/Y positioning, rotation, and opacity control (never sent to the laser).
 
 ### Cut Quality (Vector Cut)
 * **Kerf Offset, Closed-Loop Overcut & Tabs / Bridges** (`Settings → Cut Quality (Kerf / Overcut / Tabs)...`):
@@ -36,6 +37,9 @@ An actively modernized macOS fork of [Scorchworks K40 Whisperer](https://www.sco
 * **Material Presets with Manual Dial / mA Reminders** (`Tools → Material Presets (Dial Notes)...`): Save speeds, passes, halftone mode, and a reminder note for your K40's manual power dial / mA setting.
 * **Pre-Fire Safety Prompt** (`Settings → Pre-Fire Safety Prompt`): Optional pre-job checklist (water pump, exhaust/air assist, lid & glasses, plus active dial/mA reminder) before firing.
 * **Live Remaining Time (ETA)**: Displays elapsed and estimated remaining time in the status bar while sending laser data.
+* **MCP Server + Toggleable GUI Bridge** (`Settings → Enable MCP GUI Bridge` / `Settings → MCP Bridge Settings...`):
+  * Standalone stdio MCP server (`src/k40_mcp_server.py`) for AI assistants: preflight SVG/DXF inspection (`inspect_design`), material preset & jig management, live GUI job setup (load design, apply presets, kerf/overcut/tabs, grid array, resize, reference photo overlay), and strictly **laser-off** alignment (`home`, `goto_jig`, `rapid_move`, `trace_boundary`, `stop`).
+  * Opt-in localhost bridge (`127.0.0.1:8765`, off by default) toggleable in **Settings**; laser firing is never exposed over MCP.
 
 ### macOS & Packaging Modernization
 * **Apple Silicon & Modern Tk Fixes**: Fixed Tcl/Tk 9.x negative canvas width crash on startup, added `/opt/homebrew/bin/inkscape` and case-sensitive APFS Inkscape path detection, and added `libusb-1.0` backend discovery + `.app` bundling.

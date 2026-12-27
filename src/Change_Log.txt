@@ -338,3 +338,13 @@ Version 0.70:
 - Fixed power control for M3 Nano under Python 3 and a couple of other Python 3 issues 
 - Incorporated new dialog for pause resume
 
+Version 0.72 (WIP macOS Fork — https://github.com/Michione/K40-Whisperer-macOS):
+- Work in progress community fork of Scorchworks K40 Whisperer (not yet hardware-tested)
+- Enforced laser-off during boundary tracing; added Continuous Trace Loop and Square Frame mode
+- Added Click-to-Move on Canvas, Saved Jig Positions, and Reference Photo Overlay (sublayer)
+- Added Vector Cut Quality tools: Kerf Offset, Closed-Loop Overcut, and Tabs/Bridges
+- Added Grid Array, Quick Resize, Auto-Reload on File Change, Open Recent, Material Presets (with dial/mA notes), Pre-Fire Safety Prompt, and live ETA
+- Added standalone MCP server (src/k40_mcp_server.py) and opt-in localhost GUI bridge in Settings
+- Fixed macOS Apple Silicon libusb/Inkscape discovery, sleep prevention (caffeinate), Tcl/Tk 9.x layout crash, Dark Mode text contrast, and macOS build/DMG packaging
+
+

@@ -74,6 +74,8 @@ class ExtrasStore:
             "jig_positions": [],
             "material_presets": list(DEFAULT_MATERIAL_PRESETS),
             "prefire_enabled": False,
+            "mcp_bridge_enabled": False,
+            "mcp_bridge_port": 8765,
         }
         self.load()
 
@@ -84,7 +86,14 @@ class ExtrasStore:
             with open(self.path, "r", encoding="utf-8") as f:
                 loaded = json.load(f)
             if isinstance(loaded, dict):
-                for key in ("recent_files", "jig_positions", "material_presets", "prefire_enabled"):
+                for key in (
+                    "recent_files",
+                    "jig_positions",
+                    "material_presets",
+                    "prefire_enabled",
+                    "mcp_bridge_enabled",
+                    "mcp_bridge_port",
+                ):
                     if key in loaded:
                         self.data[key] = loaded[key]
         except Exception:
@@ -147,6 +156,27 @@ class ExtrasStore:
 
     def set_prefire_enabled(self, enabled):
         self.data["prefire_enabled"] = bool(enabled)
+        self.save()
+
+    def get_mcp_bridge_enabled(self):
+        return bool(self.data.get("mcp_bridge_enabled", False))
+
+    def set_mcp_bridge_enabled(self, enabled):
+        self.data["mcp_bridge_enabled"] = bool(enabled)
+        self.save()
+
+    def get_mcp_bridge_port(self):
+        try:
+            port = int(self.data.get("mcp_bridge_port", 8765))
+            return port if 1024 <= port <= 65535 else 8765
+        except Exception:
+            return 8765
+
+    def set_mcp_bridge_port(self, port):
+        port = int(port)
+        if not (1024 <= port <= 65535):
+            raise ValueError("Port must be between 1024 and 65535")
+        self.data["mcp_bridge_port"] = port
         self.save()
 
 
@@ -406,3 +436,33 @@ def format_eta(elapsed_sec, fraction_done):
     rem = max(0, int(total_est - elapsed_sec))
     rem_m, rem_s = divmod(rem, 60)
     return "Elapsed %02d:%02d | ETA ~%02d:%02d" % (el_m, el_s, rem_m, rem_s)
+
+
+def load_reference_photo(filepath):
+    """Load a reference photo with EXIF orientation applied and converted to RGB."""
+    from PIL import Image, ImageOps
+
+    img = Image.open(filepath)
+    img = ImageOps.exif_transpose(img)
+    return img.convert("RGB")
+
+
+def render_reference_photo(pil_img, width_px, height_px, opacity=0.5, rotation_deg=0, bg_rgb=(204, 204, 204)):
+    """Resize, rotate, and blend a reference photo onto the bed background color."""
+    from PIL import Image
+
+    img = pil_img
+    rot = int(rotation_deg) % 360
+    if rot != 0:
+        img = img.rotate(-rot, expand=True)
+
+    w = max(1, int(round(width_px)))
+    h = max(1, int(round(height_px)))
+    resized = img.resize((w, h), Image.LANCZOS)
+
+    alpha = max(0.0, min(1.0, float(opacity)))
+    if alpha < 0.999:
+        bg = Image.new("RGB", (w, h), bg_rgb)
+        resized = Image.blend(bg, resized, alpha)
+    return resized
+
