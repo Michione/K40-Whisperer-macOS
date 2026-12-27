@@ -2474,9 +2474,7 @@ class Application(Frame):
                     
                 if self.halftone.get():
                     ht_size_mils =  round( self.input_dpi / float(self.ht_size.get()) ,1)
-                    npixels = int( round(ht_size_mils,1) )
-                    if npixels == 0:
-                        return
+                    npixels = max(1, int( round(ht_size_mils,1) ))
                     wim,him = image_temp.size
                     # Convert to Halftoning and save
                     nw=int(wim / npixels)
@@ -7576,11 +7574,10 @@ class Application(Frame):
                     gw = float(gray_w_var.get())
                     gh = float(gray_h_var.get())
                     gsteps = int(gray_steps_var.get())
-                    img, vcut_b, dpi = k40_extensions.generate_greyscale_test_image(gw, gh, gsteps, dpi=300)
-                    self.RengData.image = img
+                    img, vcut_b, dpi = k40_extensions.generate_greyscale_test_image(gw, gh, gsteps, dpi=1000)
+                    self.RengData.set_image(img)
                     self.input_dpi = dpi
                     self.wim, self.him = img.size
-                    self.RengData.set_ecoords([], data_sorted=False)
                     self.SCALE = 0
                     self.halftone.set(1)
                     if gray_border_var.get():

@@ -642,12 +642,13 @@ def generate_speed_test_gcode(speeds_mm_s=(5, 8, 10, 12, 15, 20), box_mm=12.0, g
     return gcode
 
 
-def generate_greyscale_test_image(width_mm=100.0, height_mm=35.0, steps=10, dpi=300):
+def generate_greyscale_test_image(width_mm=100.0, height_mm=35.0, steps=10, dpi=1000):
     """Generate a greyscale/halftone raster test card (stepped swatches + smooth gradient).
 
+    Uses K40 Whisperer's native 1000 DPI so halftone calculation works at all DPI settings.
     Returns (pil_image_L, vcut_border_ecoords, dpi).
     """
-    from PIL import Image, ImageDraw
+    from PIL import Image, ImageDraw, ImageFont
 
     steps = max(2, min(20, int(steps)))
     dpi = int(dpi)
@@ -660,13 +661,20 @@ def generate_greyscale_test_image(width_mm=100.0, height_mm=35.0, steps=10, dpi=
     draw = ImageDraw.Draw(img)
 
     margin_x = max(8, int(w_px * 0.03))
-    margin_y = max(8, int(h_px * 0.08))
+    margin_y = max(8, int(h_px * 0.07))
     inner_w = w_px - 2 * margin_x
-    label_h = max(14, int(h_px * 0.16))
+    label_h = max(18, int(h_px * 0.16))
     swatch_top = margin_y + label_h
     swatch_bot = int(h_px * 0.62)
     grad_top = int(h_px * 0.70)
     grad_bot = h_px - margin_y
+    border_w = max(1, int(round(dpi / 250.0)))
+
+    font_size = max(12, int(label_h * 0.68))
+    try:
+        font = ImageFont.load_default(size=font_size)
+    except TypeError:
+        font = ImageFont.load_default()
 
     # Stepped greyscale swatches (from 1/steps up to 100% black)
     gap_px = max(2, int(inner_w * 0.008))
@@ -676,16 +684,16 @@ def generate_greyscale_test_image(width_mm=100.0, height_mm=35.0, steps=10, dpi=
         shade = int(round(255 * (1.0 - pct / 100.0)))
         x0 = int(round(margin_x + i * (cell_w + gap_px)))
         x1 = int(round(x0 + cell_w))
-        draw.rectangle([x0, swatch_top, x1, swatch_bot], fill=shade, outline=0, width=1)
+        draw.rectangle([x0, swatch_top, x1, swatch_bot], fill=shade, outline=0, width=border_w)
         lbl = "%d%%" % pct
-        draw.text((x0 + 2, margin_y), lbl, fill=0)
+        draw.text((x0 + 4, margin_y), lbl, fill=0, font=font)
 
     # Smooth 0% -> 100% continuous gradient bar underneath
     for dx in range(inner_w):
         shade = int(round(255 * (1.0 - dx / float(max(1, inner_w - 1)))))
         x = margin_x + dx
         draw.line([(x, grad_top), (x, grad_bot)], fill=shade)
-    draw.rectangle([margin_x, grad_top, margin_x + inner_w - 1, grad_bot], outline=0, width=1)
+    draw.rectangle([margin_x, grad_top, margin_x + inner_w - 1, grad_bot], outline=0, width=border_w)
 
     vcut_border = [
         [0.0, 0.0, 0],
