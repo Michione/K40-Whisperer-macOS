@@ -29,7 +29,7 @@ An actively modernized macOS fork of [Scorchworks K40 Whisperer](https://www.sco
   * **Tabs / Bridges**: Leave uncut bridges of configurable width and spacing so small parts stay held in place.
 * **Duplicate Line Remover** (`Tools → Remove Duplicate Lines`): Strips identical or reversed stacked vector paths to prevent double-cuts and charred edges.
 * **Visual Cut-Order Preview** (`Tools → Preview Cut Order...`, `⌘P`): Animated path simulator with a scrubber showing rapid moves, vector engrave, vector cut, and G-Code order before firing.
-* **Built-In Test Pattern Generator** (`Tools → Generate Test Pattern...`): Generates Kerf Gauge combs, 100×100 mm Scale Calibration Squares, and Variable-Speed G-Code Test Strips directly inside the app.
+* **Built-In Test Pattern Generator** (`Tools → Generate Test Pattern...`): Generates Kerf Gauge combs, 100×100 mm Scale Calibration Squares, Variable-Speed G-Code Test Strips, and Greyscale / Halftone Raster Test Cards directly inside the app.
 
 ### Workflow & Batching
 * **Grid Array** (`Tools → Grid Array (Repeat Design)...`): Duplicate vector and raster designs into a `Rows × Columns` grid with configurable X/Y gaps.

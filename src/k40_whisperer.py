@@ -7512,6 +7512,10 @@ class Application(Frame):
         kerf_slots_var = StringVar(value="7")
         speeds_var = StringVar(value="5, 8, 10, 12, 15, 20")
         box_mm_var = StringVar(value="12")
+        gray_w_var = StringVar(value="100")
+        gray_h_var = StringVar(value="35")
+        gray_steps_var = StringVar(value="10")
+        gray_border_var = BooleanVar(value=True)
 
         Radiobutton(frame, text="Kerf Gauge Comb (Vector Cut + Engrave ticks)", variable=pattern_var, value="kerf").grid(row=0, column=0, columnspan=3, sticky=W)
         Label(frame, text="Nominal (mm):").grid(row=1, column=0, sticky=E, padx=4)
@@ -7531,6 +7535,18 @@ class Application(Frame):
         Entry(frame, textvariable=speeds_var, width=22).grid(row=6, column=1, columnspan=2, sticky=W)
         Label(frame, text="Box Size (mm):").grid(row=7, column=0, sticky=E, padx=4)
         Entry(frame, textvariable=box_mm_var, width=7, justify="center").grid(row=7, column=1, sticky=W)
+
+        Radiobutton(frame, text="Greyscale / Halftone Test Card (Raster Engrave)", variable=pattern_var, value="greyscale").grid(row=8, column=0, columnspan=3, sticky=W, pady=(8, 0))
+        Label(frame, text="W x H (mm):").grid(row=9, column=0, sticky=E, padx=4)
+        sub_g = Frame(frame)
+        sub_g.grid(row=9, column=1, columnspan=2, sticky=W)
+        Entry(sub_g, textvariable=gray_w_var, width=6, justify="center").pack(side=LEFT, padx=(0, 6))
+        Entry(sub_g, textvariable=gray_h_var, width=6, justify="center").pack(side=LEFT)
+        Label(frame, text="Steps / Border:").grid(row=10, column=0, sticky=E, padx=4)
+        sub_g2 = Frame(frame)
+        sub_g2.grid(row=10, column=1, columnspan=2, sticky=W)
+        Entry(sub_g2, textvariable=gray_steps_var, width=5, justify="center").pack(side=LEFT, padx=(0, 8))
+        Checkbutton(sub_g2, text="Cut Border", variable=gray_border_var).pack(side=LEFT)
 
         def generate_and_load():
             kind = pattern_var.get()
@@ -7556,6 +7572,21 @@ class Application(Frame):
                     self.DESIGN_FILE = "Kerf_Gauge_%.2fmm" % nom
                     w_str = ", ".join("%.2f" % w for w in widths)
                     msg = "Generated Kerf Gauge (slots mm: %s)." % w_str
+                elif kind == "greyscale":
+                    gw = float(gray_w_var.get())
+                    gh = float(gray_h_var.get())
+                    gsteps = int(gray_steps_var.get())
+                    img, vcut_b, dpi = k40_extensions.generate_greyscale_test_image(gw, gh, gsteps, dpi=300)
+                    self.RengData.image = img
+                    self.input_dpi = dpi
+                    self.wim, self.him = img.size
+                    self.RengData.set_ecoords([], data_sorted=False)
+                    self.SCALE = 0
+                    self.halftone.set(1)
+                    if gray_border_var.get():
+                        self.VcutData.set_ecoords(vcut_b, data_sorted=False)
+                    self.DESIGN_FILE = "Greyscale_Test_%dsteps" % gsteps
+                    msg = "Generated %d-step Greyscale / Halftone Test Card (%.0f x %.0f mm, Halftone ON)." % (gsteps, gw, gh)
                 else:
                     spds = [float(s.strip()) for s in speeds_var.get().split(",") if s.strip()]
                     if not spds:
@@ -7575,8 +7606,8 @@ class Application(Frame):
             self.statusMessage.set(msg)
             self.statusbar.configure(bg="light green")
 
-        Button(frame, text="Generate", command=generate_and_load, width=12).grid(row=8, column=0, pady=(12, 2))
-        Button(frame, text="Cancel", command=win.destroy, width=10).grid(row=8, column=1, columnspan=2, pady=(12, 2))
+        Button(frame, text="Generate", command=generate_and_load, width=12).grid(row=11, column=0, pady=(12, 2))
+        Button(frame, text="Cancel", command=win.destroy, width=10).grid(row=11, column=1, columnspan=2, pady=(12, 2))
 
     # --- 16. Visual Cut-Order Preview (Scrubber) ---
     def CUT_Order_Preview_Window(self, event=None):

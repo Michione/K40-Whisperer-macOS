@@ -642,6 +642,61 @@ def generate_speed_test_gcode(speeds_mm_s=(5, 8, 10, 12, 15, 20), box_mm=12.0, g
     return gcode
 
 
+def generate_greyscale_test_image(width_mm=100.0, height_mm=35.0, steps=10, dpi=300):
+    """Generate a greyscale/halftone raster test card (stepped swatches + smooth gradient).
+
+    Returns (pil_image_L, vcut_border_ecoords, dpi).
+    """
+    from PIL import Image, ImageDraw
+
+    steps = max(2, min(20, int(steps)))
+    dpi = int(dpi)
+    w_in = float(width_mm) / 25.4
+    h_in = float(height_mm) / 25.4
+    w_px = max(100, int(round(w_in * dpi)))
+    h_px = max(60, int(round(h_in * dpi)))
+
+    img = Image.new("L", (w_px, h_px), 255)
+    draw = ImageDraw.Draw(img)
+
+    margin_x = max(8, int(w_px * 0.03))
+    margin_y = max(8, int(h_px * 0.08))
+    inner_w = w_px - 2 * margin_x
+    label_h = max(14, int(h_px * 0.16))
+    swatch_top = margin_y + label_h
+    swatch_bot = int(h_px * 0.62)
+    grad_top = int(h_px * 0.70)
+    grad_bot = h_px - margin_y
+
+    # Stepped greyscale swatches (from 1/steps up to 100% black)
+    gap_px = max(2, int(inner_w * 0.008))
+    cell_w = (inner_w - gap_px * (steps - 1)) / float(steps)
+    for i in range(steps):
+        pct = int(round((i + 1) * 100.0 / steps))
+        shade = int(round(255 * (1.0 - pct / 100.0)))
+        x0 = int(round(margin_x + i * (cell_w + gap_px)))
+        x1 = int(round(x0 + cell_w))
+        draw.rectangle([x0, swatch_top, x1, swatch_bot], fill=shade, outline=0, width=1)
+        lbl = "%d%%" % pct
+        draw.text((x0 + 2, margin_y), lbl, fill=0)
+
+    # Smooth 0% -> 100% continuous gradient bar underneath
+    for dx in range(inner_w):
+        shade = int(round(255 * (1.0 - dx / float(max(1, inner_w - 1)))))
+        x = margin_x + dx
+        draw.line([(x, grad_top), (x, grad_bot)], fill=shade)
+    draw.rectangle([margin_x, grad_top, margin_x + inner_w - 1, grad_bot], outline=0, width=1)
+
+    vcut_border = [
+        [0.0, 0.0, 0],
+        [w_in, 0.0, 0],
+        [w_in, -h_in, 0],
+        [0.0, -h_in, 0],
+        [0.0, 0.0, 0],
+    ]
+    return img, vcut_border, dpi
+
+
 def build_cut_preview_segments(veng_ecoords, vcut_ecoords, gcode_ecoords, start_x=0.0, start_y=0.0):
     """Build ordered (x0, y0, x1, y1, kind) segments and distance statistics for cut-order simulation."""
     segments = []
