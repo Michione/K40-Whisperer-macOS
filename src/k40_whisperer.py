@@ -34,6 +34,7 @@ from interpolate import interpolate
 from ecoords import ECoord
 from convex_hull import hull2D
 from embedded_images import K40_Whisperer_Images
+import k40_extensions
 
 import inkex
 import simplestyle
@@ -116,34 +117,6 @@ except:
     pass
 
 QUIET = False
-
-
-# macOS Mojave and tkinter design area is blank
-# https://stackoverflow.com/questions/52529403/button-text-of-tkinter-not-works-in-mojave]
-# Essentially the fix is to slightly resize the window after it opens.
-macOS_blank_fix_enabled = False
-
-def macOS_blank_fix(win):
-    def make_window_resizer(w):
-        def window_resizer():
-            a = w.winfo_geometry().split('+')[0]
-            (width, height) = a.split('x')
-            w.geometry('%dx%d' % (int(width)+1, int(height)+1))
-
-        return window_resizer
-
-    # The fix causes a bit of flicker on startup, so only run it for macOS >= 10.14
-    # Check for macOS >= 10.14
-    if macOS_blank_fix_enabled:
-        try:
-            import platform
-            v, _, _ = platform.mac_ver()
-            v = float('.'.join(v.split('.')[:2]))
-            if v >= 10.14:
-                win.update()
-                win.after(0, make_window_resizer(win))
-        except:
-            pass
 
 ################################################################################
 class Application(Frame):
@@ -249,6 +222,7 @@ class Application(Frame):
         self.master.bind('<Command-u>' , self.Unlock)
         self.master.bind('<Escape>'    , self.Stop)
         self.master.bind('<Command-t>' , self.TRACE_Settings_Window)
+        self.master.bind('<Command-T>' , self.Loop_Trace_Eng)
 
         self.include_Reng = BooleanVar()
         self.include_Rpth = BooleanVar()
@@ -353,8 +327,25 @@ class Application(Frame):
         self.zoom2image   = BooleanVar()
 
         self.trace_w_laser  = BooleanVar()
+        self.trace_loop     = BooleanVar()
+        self.trace_shape    = StringVar()
         self.trace_gap      = StringVar()
         self.trace_speed    = StringVar()
+        self._trace_loop_active = False
+
+        # Extensions state
+        self.extras = k40_extensions.ExtrasStore()
+        self.click_to_move_mode = BooleanVar()
+        self._canvas_bed_bounds = None
+        self.kerf_offset = StringVar()
+        self.cut_overcut = StringVar()
+        self.tab_width = StringVar()
+        self.tab_spacing = StringVar()
+        self.auto_reload = BooleanVar()
+        self._last_design_mtime = None
+        self.prefire_prompt = BooleanVar()
+        self.active_dial_note = ""
+        self._job_send_start = None
         
         ###########################################################################
         #                         INITILIZE VARIABLES                             #
@@ -470,8 +461,18 @@ class Application(Frame):
 
 
         self.trace_w_laser.set(0)
+        self.trace_loop.set(0)
+        self.trace_shape.set("hull")
         self.trace_gap.set(0)
         self.trace_speed.set(50)
+
+        self.click_to_move_mode.set(0)
+        self.kerf_offset.set("0.0")
+        self.cut_overcut.set("0.0")
+        self.tab_width.set("0.0")
+        self.tab_spacing.set("50.0")
+        self.auto_reload.set(0)
+        self.prefire_prompt.set(1 if self.extras.get_prefire_enabled() else 0)
         
         self.laserX    = 0.0
         self.laserY    = 0.0
@@ -540,6 +541,7 @@ class Application(Frame):
         self.PreviewCanvas.tag_bind('LaserTag',"<1>"              , self.mousePanStart)
         self.PreviewCanvas.tag_bind('LaserTag',"<B1-Motion>"      , self.mousePan)
         self.PreviewCanvas.tag_bind('LaserTag',"<ButtonRelease-1>", self.mousePanStop)
+        self.PreviewCanvas.bind("<Button-1>", self.on_canvas_click_to_move, add="+")
 
         self.PreviewCanvas.tag_bind('LaserDot',"<2>"              , self.right_mousePanStart)
         self.PreviewCanvas.tag_bind('LaserDot',"<B2-Motion>"      , self.right_mousePan)
@@ -816,7 +818,11 @@ class Application(Frame):
 
         top_File.add_separator()
         top_File.add("command", label = "Open Design (SVG/DXF/G-Code)"  , command = self.menu_File_Open_Design)
+        self.recent_menu = Menu(self.master, relief = "raised", bd=2, tearoff=0)
+        top_File.add_cascade(label="Open Recent", menu=self.recent_menu)
+        self.rebuild_recent_menu()
         top_File.add("command", label = "Reload Design"          , command = self.menu_Reload_Design)
+        top_File.add_checkbutton(label = "Auto-Reload on File Change", variable=self.auto_reload, command=self.toggle_auto_reload)
 
         top_File.add_separator()    
         top_File.add("command", label = "Send EGV File to Laser"             , command = self.menu_File_Open_EGV)
@@ -868,6 +874,13 @@ class Application(Frame):
           
         top_Tools.add("command", label = "Calculate Raster Time", command = self.menu_Calc_Raster_Time)
         top_Tools.add("command", label = "Trace Design Boundary", command = self.TRACE_Settings_Window, accelerator="Command-t")
+        top_Tools.add("command", label = "Loop Trace Design Boundary", command = self.Loop_Trace_Eng, accelerator="Command-Shift-t")
+        top_Tools.add_checkbutton(label = "Click-to-Move on Canvas", variable=self.click_to_move_mode, command=self.toggle_click_to_move)
+        top_Tools.add("command", label = "Saved Jig Positions...", command = self.JIG_Positions_Window)
+        top_Tools.add_separator()
+        top_Tools.add("command", label = "Grid Array (Repeat Design)...", command = self.GRID_Array_Window)
+        top_Tools.add("command", label = "Resize Design...", command = self.RESIZE_Design_Window)
+        top_Tools.add("command", label = "Material Presets (Dial Notes)...", command = self.MATERIAL_Presets_Window)
         top_Tools.add_separator()
         top_Tools.add("command", label = "Initialize Laser", command = self.Initialize_Laser, accelerator="Command-i")
         top_Tools.add("command", label = "Unfreeze Laser", command = self.Unfreeze_Laser, accelerator="Command-f")
@@ -888,7 +901,9 @@ class Application(Frame):
         top_Settings.add("command", label = "General Settings", command = self.GEN_Settings_Window, accelerator="F2")
         top_Settings.add("command", label = "Raster Settings",  command = self.RASTER_Settings_Window, accelerator="F3")
         top_Settings.add("command", label = "Rotary Settings",  command = self.ROTARY_Settings_Window, accelerator="F4")
+        top_Settings.add("command", label = "Cut Quality (Kerf / Overcut / Tabs)...", command = self.CUT_Quality_Window)
         top_Settings.add_separator()
+        top_Settings.add_checkbutton(label = "Pre-Fire Safety Prompt", variable=self.prefire_prompt, command=self.toggle_prefire_prompt)
         top_Settings.add_checkbutton(label = "Advanced Settings", variable=self.advanced ,command= self.menu_View_Refresh, accelerator="F6")
         
         self.menuBar.add("cascade", label="Settings", menu=top_Settings)
@@ -1054,6 +1069,12 @@ class Application(Frame):
         header.append('(k40_whisperer_set wait          %s )'  %( int(self.wait.get())          ))
 
         header.append('(k40_whisperer_set trace_w_laser %s )'  %( int(self.trace_w_laser.get()) ))
+        header.append('(k40_whisperer_set trace_loop    %s )'  %( int(self.trace_loop.get())    ))
+        header.append('(k40_whisperer_set trace_shape   %s )'  %( self.trace_shape.get()        ))
+        header.append('(k40_whisperer_set kerf_offset   %s )'  %( self.kerf_offset.get()        ))
+        header.append('(k40_whisperer_set cut_overcut   %s )'  %( self.cut_overcut.get()        ))
+        header.append('(k40_whisperer_set tab_width     %s )'  %( self.tab_width.get()          ))
+        header.append('(k40_whisperer_set tab_spacing   %s )'  %( self.tab_spacing.get()        ))
 
         # STRING.get()
         header.append('(k40_whisperer_set max_power     %s )'  %( self.max_power.get()      ))
@@ -1127,6 +1148,8 @@ class Application(Frame):
         root.destroy()
 
     def mousePanStart(self,event):
+        if self.click_to_move_mode.get():
+            return
         self.panx = event.x
         self.pany = event.y
         self.move_start_x = event.x
@@ -2057,6 +2080,12 @@ class Application(Frame):
 
             
         self.DESIGN_FILE = fileselect
+        self.extras.add_recent_file(fileselect)
+        self.rebuild_recent_menu()
+        try:
+            self._last_design_mtime = os.path.getmtime(fileselect)
+        except Exception:
+            self._last_design_mtime = None
         self.menu_View_Refresh()
         
     def menu_File_Raster_Engrave(self):
@@ -2782,7 +2811,19 @@ class Application(Frame):
                          self.wait.set(line[line.find("wait"):].split()[1])
 
                     elif "trace_w_laser"  in line:
-                         self.trace_w_laser.set(line[line.find("trace_w_laser"):].split()[1])
+                         self.trace_w_laser.set(0)
+                    elif "trace_loop"     in line:
+                         self.trace_loop.set(line[line.find("trace_loop"):].split()[1])
+                    elif "trace_shape"    in line:
+                         self.trace_shape.set(line[line.find("trace_shape"):].split()[1])
+                    elif "kerf_offset"    in line:
+                         self.kerf_offset.set(line[line.find("kerf_offset"):].split()[1])
+                    elif "cut_overcut"    in line:
+                         self.cut_overcut.set(line[line.find("cut_overcut"):].split()[1])
+                    elif "tab_width"      in line:
+                         self.tab_width.set(line[line.find("tab_width"):].split()[1])
+                    elif "tab_spacing"    in line:
+                         self.tab_spacing.set(line[line.find("tab_spacing"):].split()[1])
             
                     # STRING.set()
                     elif "board_name" in line:
@@ -3177,6 +3218,14 @@ class Application(Frame):
 
     def update_gui(self, message=None, bgcolor='white'):
         if message!=None:
+            if self._job_send_start is not None and message.startswith("Sending Data to Laser = "):
+                try:
+                    pct_str = message.split("=")[1].strip().rstrip("%")
+                    frac = float(pct_str) / 100.0
+                    eta_str = k40_extensions.format_eta(time() - self._job_send_start, frac)
+                    message = "%s  (%s)" % (message, eta_str)
+                except Exception:
+                    pass
             self.statusMessage.set(message)
             self.statusbar.configure( bg = bgcolor )
         self.master.update()
@@ -3226,16 +3275,27 @@ class Application(Frame):
             self.statusMessage.set("No vector data to engrave")
         self.Finish_Job()
 
-    def Trace_Eng(self, output_filename=None):
-        self.Prepare_for_laser_run("Boundary Trace: Processing Data.")
-        self.trace_coords = self.make_trace_path()
+    def Loop_Trace_Eng(self, event=None):
+        if self.GUI_Disabled:
+            return
+        self.Trace_Eng(loop=True)
 
-        if self.trace_coords!=[]:
-            self.send_data("Trace_Eng", output_filename)
-        else:
-            self.statusbar.configure( bg = 'yellow' )
-            self.statusMessage.set("No trace data to follow")
-        self.Finish_Job()
+    def Trace_Eng(self, output_filename=None, loop=None):
+        self._trace_loop_active = (
+            bool(self.trace_loop.get()) if loop is None else bool(loop)
+        ) and (output_filename is None)
+        try:
+            self.Prepare_for_laser_run("Boundary Trace: Processing Data.")
+            self.trace_coords = self.make_trace_path()
+
+            if self.trace_coords!=[]:
+                self.send_data("Trace_Eng", output_filename)
+            else:
+                self.statusbar.configure( bg = 'yellow' )
+                self.statusMessage.set("No trace data to follow")
+        finally:
+            self._trace_loop_active = False
+            self.Finish_Job()
 
     def Raster_Eng(self, output_filename=None):
         self.Prepare_for_laser_run("Raster Engraving: Processing Image Data.")
@@ -3403,9 +3463,14 @@ class Application(Frame):
 
         trace_coords=[]
         if all_coords != []:
-            trace_coords = my_hull.convexHullecoords(all_coords)
             gap = float(self.trace_gap.get())/self.units_scale
-            trace_coords = self.offset_eccords(trace_coords,gap)
+            if self.trace_shape.get() == "box":
+                xs = [p[0] for p in all_coords]
+                ys = [p[1] for p in all_coords]
+                trace_coords = k40_extensions.make_square_frame_coords(min(xs), max(xs), min(ys), max(ys), gap=gap)
+            else:
+                trace_coords = my_hull.convexHullecoords(all_coords)
+                trace_coords = self.offset_eccords(trace_coords,gap)
 
         trace_coords,startx,starty = self.scale_vector_coords(trace_coords,startx,starty)
         return trace_coords
@@ -3680,6 +3745,11 @@ class Application(Frame):
             self.statusMessage.set("Laser Cutter is not Initialized...")
             self.statusbar.configure( bg = 'red' ) 
             return
+        if output_filename == None and operation_type != "Trace_Eng":
+            if not self._confirm_prefire(operation_type):
+                self.statusMessage.set("Laser job cancelled at pre-fire check.")
+                self.statusbar.configure( bg = 'yellow' )
+                return
         try:
             feed_factor=self.feed_factor()
             
@@ -3747,6 +3817,28 @@ class Application(Frame):
                 if self.mirror.get() or self.rotate.get():
                     Vcut_coords = self.mirror_rotate_vector_coords(Vcut_coords)
 
+                # Apply optional Cut Quality adjustments (Kerf, Tabs, Overcut)
+                try:
+                    kerf_val = float(self.kerf_offset.get()) / self.units_scale
+                except Exception:
+                    kerf_val = 0.0
+                try:
+                    tab_w_val = float(self.tab_width.get()) / self.units_scale
+                    tab_s_val = float(self.tab_spacing.get()) / self.units_scale
+                except Exception:
+                    tab_w_val, tab_s_val = 0.0, 0.0
+                try:
+                    overcut_val = float(self.cut_overcut.get()) / self.units_scale
+                except Exception:
+                    overcut_val = 0.0
+
+                if abs(kerf_val) > 1e-6:
+                    Vcut_coords = k40_extensions.apply_kerf_offset(Vcut_coords, kerf_val)
+                if tab_w_val > 1e-6 and tab_s_val > tab_w_val:
+                    Vcut_coords = k40_extensions.apply_tabs(Vcut_coords, tab_w_val, tab_s_val)
+                elif overcut_val > 1e-6:
+                    Vcut_coords = k40_extensions.apply_overcut(Vcut_coords, overcut_val)
+
                 Vcut_coords,startx,starty = self.scale_vector_coords(Vcut_coords,startx,starty)
                 Vector_Cut_egv_inst = egv(target=lambda s:Vector_Cut_data.append(s))   
                 Vector_Cut_egv_inst.make_egv_data(
@@ -3795,7 +3887,7 @@ class Application(Frame):
 
             if (operation_type.find("Trace_Eng") > -1) and (self.trace_coords!=[]):
                 Feed_Rate = float(self.trace_speed.get())*feed_factor
-                laser_on = self.trace_w_laser.get()
+                laser_on = False
                 self.statusMessage.set("Generating EGV data...")
                 self.master.update()
                 Trace_Eng_egv_inst = egv(target=lambda s:Trace_Eng_data.append(s))
@@ -3885,11 +3977,9 @@ class Application(Frame):
                             data[-4]=ord("@")
                         data.extend(Trace_Eng_data)
                         
-                    power_fraction = float(self.Trace_power.get())
-                    if power_fraction > 1: power_fraction=0
-                    power = power_fraction*max_power
+                    power = 0
         
-                    self.send_egv_data(data, 1, power_level=power)
+                    self._send_trace_data(data, power_level=power)
                     self.menu_View_Refresh()
                         
                 if Raster_Eng_data!=[]:
@@ -4001,6 +4091,9 @@ class Application(Frame):
                 self.master.update()
                 if output_filename != None:
                     self.write_egv_to_file(data,output_filename)
+                elif self._trace_loop_active and Trace_Eng_data!=[]:
+                    self._send_trace_data(data, power_level=None)
+                    self.menu_View_Refresh()
                 else:
                     self.send_egv_data(data, 1, power_level=None)
                     self.menu_View_Refresh()
@@ -4025,15 +4118,37 @@ class Application(Frame):
             message_box(msg1, msg2)
             debug_message(traceback.format_exc())
 
-    def send_egv_data(self,data,num_passes=1,power_level=None):
+    def _send_trace_data(self, data, power_level=None):
+        if not self._trace_loop_active:
+            self.send_egv_data(data, 1, power_level=power_level)
+            return
+
+        pass_num = 1
+        while not self.stop[0]:
+            self.statusMessage.set(
+                "Looping Contour Trace (Pass %d) - Press Pause / Stop or Esc to stop" % pass_num
+            )
+            self.statusbar.configure(bg='green')
+            self.master.update()
+            sent = self.send_egv_data(data, 1, power_level=power_level, wait_for_laser=True)
+            if not sent:
+                break
+            pass_num += 1
+
+    def send_egv_data(self,data,num_passes=1,power_level=None,wait_for_laser=None):
         pre_process_CRC        = self.pre_pr_crc.get()
         if self.k40 != None:
             self.k40.timeout       = int(float( self.t_timeout.get()  ))
             self.k40.n_timeouts    = int(float( self.n_timeouts.get() ))
             time_start = time()
-            if (power_level != None):
-                self.k40.set_PWM_register(power_level)
-            self.k40.send_data(data,self.update_gui,self.stop,num_passes,pre_process_CRC, wait_for_laser=self.wait.get())
+            self._job_send_start = time_start
+            try:
+                if (power_level != None):
+                    self.k40.set_PWM_register(power_level)
+                wait_flag = self.wait.get() if wait_for_laser is None else wait_for_laser
+                self.k40.send_data(data,self.update_gui,self.stop,num_passes,pre_process_CRC, wait_for_laser=wait_flag)
+            finally:
+                self._job_send_start = None
             self.run_time = time()-time_start
             if DEBUG:
                 print(("Elapsed Time: %.6f" %(time()-time_start)))
@@ -4041,8 +4156,9 @@ class Application(Frame):
         else:
             self.statusMessage.set("Laser is not initialized.")
             self.statusbar.configure( bg = 'yellow' )
-            return
+            return False
         self.menu_View_Refresh()
+        return True
 
     def Test_Fire(self):
         time=int(float(self.test_time.get()))
@@ -4284,8 +4400,6 @@ class Application(Frame):
                                   U_display))
 
         self.statusbar.configure( bg = 'white' )
-        
-        macOS_blank_fix(root)
         
     def menu_Inside_First_Callback(self, varName, index, mode):
         if self.GcodeData.ecoords != []:
@@ -4655,7 +4769,7 @@ class Application(Frame):
 
                 if self.advanced.get():
                    
-                    self.PreviewCanvas.configure( width = self.w-240-wadv, height = self.h-50 )
+                    self.PreviewCanvas.configure( width = max(1, self.w-240-wadv), height = max(1, self.h-50) )
                     self.PreviewCanvas_frame.place(x=220+wadv, y=10)
                     self.separator_vert.place(x=220, y=10,width=2, height=self.h-50)
 
@@ -4807,7 +4921,7 @@ class Application(Frame):
                     self.Entry_Gcde_passes.place_forget()
                     self.Hide_Adv_Button.place_forget()
                     
-                    self.PreviewCanvas.configure( width = self.w-240, height = self.h-50 )
+                    self.PreviewCanvas.configure( width = max(1, self.w-240), height = max(1, self.h-50) )
                     self.PreviewCanvas_frame.place(x=Xvert_sep, y=10)
                     self.separator_vert.place_forget()
 
@@ -4958,6 +5072,7 @@ class Application(Frame):
             y_top = cszh/2 + (miny-midy) / self.PlotScale
             self.segID.append( self.PreviewCanvas.create_rectangle(
                             x_lft, y_bot, x_rgt, y_top, fill="gray80", outline="gray80", width = 0) )
+        self._canvas_bed_bounds = (x_lft, x_rgt, y_top, y_bot, maxx, -miny)
 
 
         ######################################
@@ -5837,7 +5952,7 @@ class Application(Frame):
     def TRACE_Settings_Window(self, dummy=None):
         if self.GUI_Disabled:
             return
-        trace_window = Toplevel(width=350, height=180)
+        trace_window = Toplevel(width=350, height=205)
         self.trace_window=trace_window
         trace_window.grab_set() # Use grab_set to prevent user input in the main window during calculations
         trace_window.resizable(0,0)
@@ -5854,20 +5969,6 @@ class Application(Frame):
             self.PreviewCanvas.delete('trace')
             win_id.destroy()
             self.Trace_Eng()
-
-        self.Label_Trace_Power = Label(trace_window,text="Laser Power Level During Trace")
-        self.Entry_Trace_Power = Entry(trace_window,width="15")
-        self.Label_Trace_Power_u = Label(trace_window,text="(0-10.0)", anchor=W)
-        
-        def Set_Input_States_Trace():
-            if self.trace_w_laser.get():
-                self.Label_Trace_Power.configure(state="normal")
-                self.Entry_Trace_Power.configure(state="normal")
-                self.Label_Trace_Power_u.configure(state="normal")
-            else:
-                self.Label_Trace_Power.configure(state="disabled")
-                self.Entry_Trace_Power.configure(state="disabled")
-                self.Label_Trace_Power_u.configure(state="disabled")
 
         D_Yloc  = 0
         D_dY = 28
@@ -5895,27 +5996,18 @@ class Application(Frame):
             self.Entry_Trace_Gap.configure(state="disabled")
 
         D_Yloc=D_Yloc+D_dY
-        self.Label_Laser_Trace = Label(trace_window,text="Laser 'On' During Trace")
-        self.Label_Laser_Trace.place(x=xd_label_L, y=D_Yloc, width=w_label, height=21)
-        self.Checkbutton_Laser_Trace = Checkbutton(trace_window,text="", anchor=W,  command=Set_Input_States_Trace)
-        self.Checkbutton_Laser_Trace.place(x=xd_entry_L, y=D_Yloc, width=75, height=23)
-        self.Checkbutton_Laser_Trace.configure(variable=self.trace_w_laser)
-        Set_Input_States_Trace()
+        self.Label_Trace_Shape = Label(trace_window,text="Trace Shape")
+        self.Label_Trace_Shape.place(x=xd_label_L, y=D_Yloc, width=100, height=21)
+        Radiobutton(trace_window, text="Contour (Hull)", variable=self.trace_shape, value="hull").place(x=115, y=D_Yloc, width=115, height=23)
+        Radiobutton(trace_window, text="Square Frame", variable=self.trace_shape, value="box").place(x=230, y=D_Yloc, width=110, height=23)
 
-        green = "#%02x%02x%02x" % (0, 200, 0)
-        if self.display_power:
-            D_Yloc=D_Yloc+D_dY
-            self.Label_Trace_Power.place(x=xd_label_L, y=D_Yloc, width=w_label, height=21)
-            self.Entry_Trace_Power.place(x=xd_entry_L, y=D_Yloc, width=w_entry, height=23)
-            self.Label_Trace_Power_u.place(x=xd_units_L, y=D_Yloc, width=w_units, height=21)
-            self.Entry_Trace_Power.configure(textvariable=self.Trace_power,justify='center',fg=green)
-            trace_variable(self.Trace_power, self.Entry_Trace_Power_Callback)
-            self.entry_set(self.Entry_Trace_Power,self.Entry_Trace_Power_Check(),2)
-            if not self.trace_w_laser.get():
-                self.Label_Trace_Power.configure(state="disabled")
-                self.Label_Trace_Power_u.configure(state="disabled")
-                self.Entry_Trace_Power.configure(state="disabled")
-            
+        D_Yloc=D_Yloc+D_dY
+        self.Label_Loop_Trace = Label(trace_window,text="Loop Trace Continuously (Alignment)")
+        self.Label_Loop_Trace.place(x=xd_label_L, y=D_Yloc, width=w_label, height=21)
+        self.Checkbutton_Loop_Trace = Checkbutton(trace_window,text="", anchor=W)
+        self.Checkbutton_Loop_Trace.place(x=xd_entry_L, y=D_Yloc, width=75, height=23)
+        self.Checkbutton_Loop_Trace.configure(variable=self.trace_loop)
+
         D_Yloc=D_Yloc+D_dY
         self.Trace_Button = Button(trace_window,text="Trace Boundary With Laser Head",command=Close_and_Send_Click)
         self.Trace_Button.place(x=xd_label_L, y=D_Yloc, width=w_label, height=23)
@@ -6001,6 +6093,553 @@ class Application(Frame):
             
         self.EGV_Send = Button(egv_send,text="Send EGV Data",command=Close_and_Send_Click)
         self.EGV_Send.place(x=Xbut, y=Ybut, width=130, height=28, anchor="w")
+        ################################################################################
+
+    ################################################################################
+    #                     Extensions (LightBurn-style tools)                       #
+    ################################################################################
+
+    # --- 1. Click-to-Move on Canvas ---
+    def toggle_click_to_move(self):
+        if self.click_to_move_mode.get():
+            self.PreviewCanvas.configure(cursor="crosshair")
+            self.statusMessage.set("Click-to-Move ACTIVE: Click anywhere on the bed preview to move laser head.")
+            self.statusbar.configure(bg="light green")
+        else:
+            self.PreviewCanvas.configure(cursor="")
+            self.statusMessage.set("Click-to-Move disabled.")
+            self.statusbar.configure(bg="white")
+
+    def on_canvas_click_to_move(self, event):
+        if not self.click_to_move_mode.get() or self.GUI_Disabled:
+            return
+        if not self._canvas_bed_bounds:
+            return
+        x_lft, x_rgt, y_top, y_bot, maxx, maxy_len = self._canvas_bed_bounds
+        if abs(x_rgt - x_lft) < 1e-6 or abs(y_bot - y_top) < 1e-6:
+            return
+        fx = (event.x - x_lft) / (x_rgt - x_lft)
+        fy = (event.y - y_top) / (y_bot - y_top)
+        fx = max(0.0, min(1.0, fx))
+        fy = max(0.0, min(1.0, fy))
+
+        target_x_in = (1.0 - fx) * maxx if self.HomeUR.get() else fx * maxx
+        target_y_in = -fy * maxy_len
+
+        dx_in = target_x_in - self.laserX
+        dy_in = target_y_in - self.laserY
+        dx_units = (-dx_in if self.HomeUR.get() else dx_in) * self.units_scale
+        dy_units = dy_in * self.units_scale
+        self.Rapid_Move(dx_units, dy_units)
+        self.statusMessage.set(
+            "Moved to X=%.2f %s, Y=%.2f %s (Click-to-Move ACTIVE)"
+            % (self.laserX * self.units_scale, self.units.get(),
+               -self.laserY * self.units_scale, self.units.get())
+        )
+        self.statusbar.configure(bg="light green")
+
+    # --- 2. Saved Jig Positions ---
+    def JIG_Positions_Window(self):
+        if self.GUI_Disabled:
+            return
+        win = Toplevel(self.master)
+        win.title("Saved Jig Positions")
+        win.resizable(0, 0)
+        win.grab_set()
+
+        frame = Frame(win, padx=12, pady=10)
+        frame.pack(fill=BOTH, expand=True)
+
+        Label(frame, text="Saved Positions (Home + Rapid Move):").grid(row=0, column=0, columnspan=3, sticky=W)
+        lb = Listbox(frame, width=42, height=8)
+        lb.grid(row=1, column=0, columnspan=3, pady=6)
+
+        def refresh_list():
+            lb.delete(0, END)
+            for p in self.extras.get_jig_positions():
+                lb.insert(END, "%s  —  X=%.2f, Y=%.2f (%s)" % (p["name"], p["x"], p["y"], p.get("units", "mm")))
+
+        refresh_list()
+
+        Label(frame, text="Name:").grid(row=2, column=0, sticky=E, pady=4)
+        name_var = StringVar(value="Jig 1")
+        Entry(frame, textvariable=name_var, width=22).grid(row=2, column=1, columnspan=2, sticky=W, pady=4)
+
+        def save_current():
+            nm = name_var.get().strip()
+            if not nm:
+                return
+            u = self.units.get()
+            cur_x = round(self.laserX * self.units_scale, 2)
+            cur_y = round(-self.laserY * self.units_scale, 2)
+            self.extras.save_jig_position(nm, cur_x, cur_y, u)
+            refresh_list()
+
+        def goto_selected():
+            sel = lb.curselection()
+            if not sel:
+                return
+            positions = self.extras.get_jig_positions()
+            pos = positions[sel[0]]
+            # Convert saved units to current units if needed
+            x_val, y_val = pos["x"], pos["y"]
+            saved_u = pos.get("units", self.units.get())
+            if saved_u != self.units.get():
+                factor = 25.4 if (saved_u == "in" and self.units.get() == "mm") else (1.0 / 25.4)
+                x_val *= factor
+                y_val *= factor
+            win.destroy()
+            self.gotoX.set("%.2f" % x_val)
+            self.gotoY.set("%.2f" % y_val)
+            self.GoTo()
+            self.statusMessage.set("Moved to Jig '%s' (X=%.2f, Y=%.2f %s)" % (pos["name"], x_val, y_val, self.units.get()))
+
+        def delete_selected():
+            sel = lb.curselection()
+            if not sel:
+                return
+            positions = self.extras.get_jig_positions()
+            self.extras.delete_jig_position(positions[sel[0]]["name"])
+            refresh_list()
+
+        Button(frame, text="Save Current Pos", command=save_current).grid(row=3, column=0, padx=3, pady=6)
+        Button(frame, text="Go To Selected", command=goto_selected).grid(row=3, column=1, padx=3, pady=6)
+        Button(frame, text="Delete", command=delete_selected).grid(row=3, column=2, padx=3, pady=6)
+        Button(frame, text="Close", command=win.destroy).grid(row=4, column=0, columnspan=3, pady=(4, 0))
+
+    # --- 3. Cut Quality Settings (Kerf / Overcut / Tabs) ---
+    def CUT_Quality_Window(self):
+        if self.GUI_Disabled:
+            return
+        win = Toplevel(self.master)
+        win.title("Cut Quality (Vector Cut)")
+        win.resizable(0, 0)
+        win.grab_set()
+
+        frame = Frame(win, padx=14, pady=12)
+        frame.pack(fill=BOTH, expand=True)
+        u = self.units.get()
+
+        Label(frame, text="Kerf Offset (+expand / -shrink):").grid(row=0, column=0, sticky=E, pady=4)
+        Entry(frame, textvariable=self.kerf_offset, width=10, justify="center").grid(row=0, column=1, padx=6)
+        Label(frame, text=u).grid(row=0, column=2, sticky=W)
+
+        Label(frame, text="Closed-Loop Overcut:").grid(row=1, column=0, sticky=E, pady=4)
+        Entry(frame, textvariable=self.cut_overcut, width=10, justify="center").grid(row=1, column=1, padx=6)
+        Label(frame, text=u).grid(row=1, column=2, sticky=W)
+
+        Label(frame, text="Tab / Bridge Width (0 = off):").grid(row=2, column=0, sticky=E, pady=4)
+        Entry(frame, textvariable=self.tab_width, width=10, justify="center").grid(row=2, column=1, padx=6)
+        Label(frame, text=u).grid(row=2, column=2, sticky=W)
+
+        Label(frame, text="Tab Spacing:").grid(row=3, column=0, sticky=E, pady=4)
+        Entry(frame, textvariable=self.tab_spacing, width=10, justify="center").grid(row=3, column=1, padx=6)
+        Label(frame, text=u).grid(row=3, column=2, sticky=W)
+
+        Label(frame, text="Applied automatically to closed Vector Cut paths.", fg="gray40").grid(
+            row=4, column=0, columnspan=3, pady=(6, 8)
+        )
+
+        def reset_vals():
+            self.kerf_offset.set("0.0")
+            self.cut_overcut.set("0.0")
+            self.tab_width.set("0.0")
+
+        Button(frame, text="Reset to 0", command=reset_vals).grid(row=5, column=0, pady=4)
+        Button(frame, text="Done", command=win.destroy, width=10).grid(row=5, column=1, columnspan=2, pady=4)
+
+    # --- 4. Grid Array (Repeat Design) ---
+    def GRID_Array_Window(self):
+        if self.GUI_Disabled:
+            return
+        win = Toplevel(self.master)
+        win.title("Grid Array (Repeat Design)")
+        win.resizable(0, 0)
+        win.grab_set()
+
+        frame = Frame(win, padx=14, pady=12)
+        frame.pack(fill=BOTH, expand=True)
+        u = self.units.get()
+
+        rows_var = StringVar(value="2")
+        cols_var = StringVar(value="2")
+        xgap_var = StringVar(value="5.0" if u == "mm" else "0.2")
+        ygap_var = StringVar(value="5.0" if u == "mm" else "0.2")
+
+        Label(frame, text="Rows:").grid(row=0, column=0, sticky=E, pady=4)
+        Entry(frame, textvariable=rows_var, width=8, justify="center").grid(row=0, column=1, padx=6)
+        Label(frame, text="Columns:").grid(row=1, column=0, sticky=E, pady=4)
+        Entry(frame, textvariable=cols_var, width=8, justify="center").grid(row=1, column=1, padx=6)
+        Label(frame, text="X Gap (%s):" % u).grid(row=2, column=0, sticky=E, pady=4)
+        Entry(frame, textvariable=xgap_var, width=8, justify="center").grid(row=2, column=1, padx=6)
+        Label(frame, text="Y Gap (%s):" % u).grid(row=3, column=0, sticky=E, pady=4)
+        Entry(frame, textvariable=ygap_var, width=8, justify="center").grid(row=3, column=1, padx=6)
+
+        def apply_grid():
+            try:
+                rows = max(1, int(rows_var.get()))
+                cols = max(1, int(cols_var.get()))
+                xgap_in = float(xgap_var.get()) / self.units_scale
+                ygap_in = float(ygap_var.get()) / self.units_scale
+            except Exception:
+                message_box("Grid Array", "Please enter valid numbers for rows, columns, and gaps.")
+                return
+            if rows == 1 and cols == 1:
+                win.destroy()
+                return
+
+            xmin, xmax, ymin, ymax = self.Get_Design_Bounds()
+            w_in = xmax - xmin
+            h_in = ymax - ymin
+            if w_in <= 0 and h_in <= 0:
+                message_box("Grid Array", "No design loaded to repeat.")
+                return
+
+            dx_in = w_in + xgap_in
+            dy_in = h_in + ygap_in
+
+            if self.VcutData.ecoords:
+                self.VcutData.set_ecoords(
+                    k40_extensions.apply_grid_array(self.VcutData.ecoords, rows, cols, dx_in, dy_in),
+                    data_sorted=False,
+                )
+            if self.VengData.ecoords:
+                self.VengData.set_ecoords(
+                    k40_extensions.apply_grid_array(self.VengData.ecoords, rows, cols, dx_in, dy_in),
+                    data_sorted=False,
+                )
+            if self.GcodeData.ecoords:
+                self.GcodeData.set_ecoords(
+                    k40_extensions.apply_grid_array(self.GcodeData.ecoords, rows, cols, dx_in, dy_in),
+                    data_sorted=False,
+                )
+            if self.RengData.image is not None:
+                gap_x_px = xgap_in * self.input_dpi
+                gap_y_px = ygap_in * self.input_dpi
+                self.RengData.image = k40_extensions.apply_grid_array_image(
+                    self.RengData.image, rows, cols, gap_x_px, gap_y_px
+                )
+                self.wim, self.him = self.RengData.image.size
+                self.RengData.set_ecoords([], data_sorted=False)
+                self.SCALE = 0
+
+            self.Design_bounds = self.Get_Design_Bounds()
+            win.destroy()
+            self.menu_View_Refresh()
+            self.statusMessage.set("Applied %dx%d Grid Array (Reload Design to revert)." % (rows, cols))
+
+        Button(frame, text="Apply Grid", command=apply_grid, width=12).grid(row=4, column=0, pady=10, padx=4)
+        Button(frame, text="Cancel", command=win.destroy, width=10).grid(row=4, column=1, pady=10, padx=4)
+
+    # --- 5. Quick Resize Design ---
+    def RESIZE_Design_Window(self):
+        if self.GUI_Disabled:
+            return
+        xmin, xmax, ymin, ymax = self.Get_Design_Bounds()
+        cur_w = (xmax - xmin) * self.units_scale
+        cur_h = (ymax - ymin) * self.units_scale
+        if cur_w <= 1e-6 or cur_h <= 1e-6:
+            message_box("Resize Design", "No design loaded to resize.")
+            return
+
+        win = Toplevel(self.master)
+        win.title("Resize Design")
+        win.resizable(0, 0)
+        win.grab_set()
+
+        frame = Frame(win, padx=14, pady=12)
+        frame.pack(fill=BOTH, expand=True)
+        u = self.units.get()
+
+        w_var = StringVar(value="%.2f" % cur_w)
+        h_var = StringVar(value="%.2f" % cur_h)
+        lock_var = BooleanVar(value=True)
+        aspect = cur_w / cur_h
+        updating = [False]
+
+        def on_w_change(*_):
+            if updating[0] or not lock_var.get():
+                return
+            try:
+                nv = float(w_var.get())
+                if nv > 0:
+                    updating[0] = True
+                    h_var.set("%.2f" % (nv / aspect))
+            except Exception:
+                pass
+            finally:
+                updating[0] = False
+
+        def on_h_change(*_):
+            if updating[0] or not lock_var.get():
+                return
+            try:
+                nv = float(h_var.get())
+                if nv > 0:
+                    updating[0] = True
+                    w_var.set("%.2f" % (nv * aspect))
+            except Exception:
+                pass
+            finally:
+                updating[0] = False
+
+        trace_variable(w_var, on_w_change)
+        trace_variable(h_var, on_h_change)
+
+        Label(frame, text="Width (%s):" % u).grid(row=0, column=0, sticky=E, pady=4)
+        Entry(frame, textvariable=w_var, width=12, justify="center").grid(row=0, column=1, padx=6)
+        Label(frame, text="Height (%s):" % u).grid(row=1, column=0, sticky=E, pady=4)
+        Entry(frame, textvariable=h_var, width=12, justify="center").grid(row=1, column=1, padx=6)
+        Checkbutton(frame, text="Lock Aspect Ratio", variable=lock_var).grid(row=2, column=0, columnspan=2, pady=6)
+
+        def apply_resize():
+            try:
+                new_w = float(w_var.get())
+                new_h = float(h_var.get())
+                if new_w <= 0 or new_h <= 0:
+                    raise ValueError()
+            except Exception:
+                message_box("Resize Design", "Width and height must be positive numbers.")
+                return
+
+            sx = new_w / cur_w
+            sy = new_h / cur_h
+            if self.VcutData.ecoords:
+                self.VcutData.set_ecoords(
+                    k40_extensions.scale_ecoords(self.VcutData.ecoords, sx, sy, xmin, ymax),
+                    data_sorted=False,
+                )
+            if self.VengData.ecoords:
+                self.VengData.set_ecoords(
+                    k40_extensions.scale_ecoords(self.VengData.ecoords, sx, sy, xmin, ymax),
+                    data_sorted=False,
+                )
+            if self.GcodeData.ecoords:
+                self.GcodeData.set_ecoords(
+                    k40_extensions.scale_ecoords(self.GcodeData.ecoords, sx, sy, xmin, ymax),
+                    data_sorted=False,
+                )
+            if self.RengData.image is not None:
+                nw = max(1, int(round(self.wim * sx)))
+                nh = max(1, int(round(self.him * sy)))
+                self.RengData.image = self.RengData.image.resize((nw, nh), Image.LANCZOS)
+                self.wim, self.him = self.RengData.image.size
+                self.RengData.set_ecoords([], data_sorted=False)
+                self.SCALE = 0
+
+            self.Design_bounds = self.Get_Design_Bounds()
+            win.destroy()
+            self.menu_View_Refresh()
+            self.statusMessage.set("Resized design to %.2f x %.2f %s (Reload Design to revert)." % (new_w, new_h, u))
+
+        Button(frame, text="Apply Resize", command=apply_resize, width=12).grid(row=3, column=0, pady=8, padx=4)
+        Button(frame, text="Cancel", command=win.destroy, width=10).grid(row=3, column=1, pady=8, padx=4)
+
+    # --- 6. Material Presets (with Manual Dial / mA Reminder) ---
+    def MATERIAL_Presets_Window(self):
+        if self.GUI_Disabled:
+            return
+        win = Toplevel(self.master)
+        win.title("Material Presets (with Dial / mA Notes)")
+        win.resizable(0, 0)
+        win.grab_set()
+
+        frame = Frame(win, padx=12, pady=10)
+        frame.pack(fill=BOTH, expand=True)
+
+        lb = Listbox(frame, width=48, height=7)
+        lb.grid(row=0, column=0, columnspan=4, pady=(0, 8))
+
+        name_v = StringVar()
+        rf_v = StringVar(value=self.Reng_feed.get())
+        vf_v = StringVar(value=self.Veng_feed.get())
+        cf_v = StringVar(value=self.Vcut_feed.get())
+        rp_v = StringVar(value=self.Reng_passes.get())
+        vp_v = StringVar(value=self.Veng_passes.get())
+        cp_v = StringVar(value=self.Vcut_passes.get())
+        ht_v = BooleanVar(value=bool(self.halftone.get()))
+        dial_v = StringVar(value=self.active_dial_note)
+
+        def refresh_list():
+            lb.delete(0, END)
+            for p in self.extras.get_material_presets():
+                lb.insert(END, "%s  [%s]" % (p["name"], p.get("dial_note", "")))
+
+        def on_select(_evt=None):
+            sel = lb.curselection()
+            if not sel:
+                return
+            p = self.extras.get_material_presets()[sel[0]]
+            name_v.set(p.get("name", ""))
+            rf_v.set(p.get("reng_feed", "150"))
+            vf_v.set(p.get("veng_feed", "40"))
+            cf_v.set(p.get("vcut_feed", "10"))
+            rp_v.set(p.get("reng_passes", "1"))
+            vp_v.set(p.get("veng_passes", "1"))
+            cp_v.set(p.get("vcut_passes", "1"))
+            ht_v.set(bool(p.get("halftone", 0)))
+            dial_v.set(p.get("dial_note", ""))
+
+        lb.bind("<<ListboxSelect>>", on_select)
+        refresh_list()
+
+        Label(frame, text="Preset Name:").grid(row=1, column=0, sticky=E, pady=3)
+        Entry(frame, textvariable=name_v, width=30).grid(row=1, column=1, columnspan=3, sticky=W, pady=3)
+
+        Label(frame, text="Raster Speed / Passes:").grid(row=2, column=0, sticky=E, pady=3)
+        Entry(frame, textvariable=rf_v, width=8).grid(row=2, column=1, sticky=W)
+        Entry(frame, textvariable=rp_v, width=5).grid(row=2, column=2, sticky=W)
+        Checkbutton(frame, text="Halftone", variable=ht_v).grid(row=2, column=3, sticky=W)
+
+        Label(frame, text="Vec Eng Speed / Passes:").grid(row=3, column=0, sticky=E, pady=3)
+        Entry(frame, textvariable=vf_v, width=8).grid(row=3, column=1, sticky=W)
+        Entry(frame, textvariable=vp_v, width=5).grid(row=3, column=2, sticky=W)
+
+        Label(frame, text="Vec Cut Speed / Passes:").grid(row=4, column=0, sticky=E, pady=3)
+        Entry(frame, textvariable=cf_v, width=8).grid(row=4, column=1, sticky=W)
+        Entry(frame, textvariable=cp_v, width=5).grid(row=4, column=2, sticky=W)
+
+        Label(frame, text="Dial / mA Reminder:").grid(row=5, column=0, sticky=E, pady=3)
+        Entry(frame, textvariable=dial_v, width=30).grid(row=5, column=1, columnspan=3, sticky=W, pady=3)
+
+        def load_preset():
+            sel = lb.curselection()
+            if sel:
+                on_select()
+            self.Reng_feed.set(rf_v.get())
+            self.Veng_feed.set(vf_v.get())
+            self.Vcut_feed.set(cf_v.get())
+            self.Reng_passes.set(rp_v.get())
+            self.Veng_passes.set(vp_v.get())
+            self.Vcut_passes.set(cp_v.get())
+            self.halftone.set(1 if ht_v.get() else 0)
+            self.active_dial_note = dial_v.get().strip()
+            win.destroy()
+            self.menu_View_Refresh()
+            note_txt = (" — %s" % self.active_dial_note) if self.active_dial_note else ""
+            self.statusMessage.set("Loaded preset '%s'%s" % (name_v.get().strip() or "Custom", note_txt))
+            self.statusbar.configure(bg="light yellow")
+
+        def save_preset():
+            nm = name_v.get().strip()
+            if not nm:
+                message_box("Material Presets", "Enter a preset name first.")
+                return
+            self.extras.save_material_preset({
+                "name": nm,
+                "reng_feed": rf_v.get(),
+                "veng_feed": vf_v.get(),
+                "vcut_feed": cf_v.get(),
+                "reng_passes": rp_v.get(),
+                "veng_passes": vp_v.get(),
+                "vcut_passes": cp_v.get(),
+                "halftone": 1 if ht_v.get() else 0,
+                "dial_note": dial_v.get().strip(),
+            })
+            refresh_list()
+
+        def delete_preset():
+            sel = lb.curselection()
+            if not sel:
+                return
+            p = self.extras.get_material_presets()[sel[0]]
+            self.extras.delete_material_preset(p["name"])
+            refresh_list()
+
+        Button(frame, text="Load Preset", command=load_preset).grid(row=6, column=0, pady=8, padx=3)
+        Button(frame, text="Save / Update", command=save_preset).grid(row=6, column=1, pady=8, padx=3)
+        Button(frame, text="Delete", command=delete_preset).grid(row=6, column=2, pady=8, padx=3)
+        Button(frame, text="Close", command=win.destroy).grid(row=6, column=3, pady=8, padx=3)
+
+    # --- 7. Recent Files ---
+    def rebuild_recent_menu(self):
+        if not hasattr(self, "recent_menu"):
+            return
+        self.recent_menu.delete(0, END)
+        recents = self.extras.get_recent_files()
+        if not recents:
+            self.recent_menu.add_command(label="(No recent files)", state="disabled")
+            return
+        for path in recents:
+            label = os.path.basename(path)
+            self.recent_menu.add_command(label=label, command=lambda p=path: self.open_recent_file(p))
+
+    def open_recent_file(self, filepath):
+        if self.GUI_Disabled:
+            return
+        if not os.path.isfile(filepath):
+            message_box("Open Recent", "File no longer exists:\n%s" % filepath)
+            self.rebuild_recent_menu()
+            return
+        _, ext = os.path.splitext(filepath)
+        self.update_gui("Opening '%s'" % filepath)
+        t = ext.upper()
+        if t == ".DXF":
+            self.Open_DXF(filepath)
+        elif t == ".SVG":
+            self.Open_SVG(filepath)
+        else:
+            self.Open_G_Code(filepath)
+        self.DESIGN_FILE = filepath
+        self.extras.add_recent_file(filepath)
+        self.rebuild_recent_menu()
+        try:
+            self._last_design_mtime = os.path.getmtime(filepath)
+        except Exception:
+            self._last_design_mtime = None
+        self.menu_View_Refresh()
+
+    # --- 8. Auto-Reload on File Change ---
+    def toggle_auto_reload(self):
+        if self.auto_reload.get():
+            try:
+                if os.path.isfile(self.DESIGN_FILE):
+                    self._last_design_mtime = os.path.getmtime(self.DESIGN_FILE)
+            except Exception:
+                self._last_design_mtime = None
+            self.statusMessage.set("Auto-Reload enabled: watching current design file for changes.")
+            self.master.after(1000, self._poll_auto_reload)
+        else:
+            self.statusMessage.set("Auto-Reload disabled.")
+
+    def _poll_auto_reload(self):
+        if not self.auto_reload.get():
+            return
+        if not self.GUI_Disabled and self.DESIGN_FILE and os.path.isfile(self.DESIGN_FILE):
+            try:
+                mtime = os.path.getmtime(self.DESIGN_FILE)
+                if self._last_design_mtime is not None and mtime != self._last_design_mtime:
+                    self._last_design_mtime = mtime
+                    self.menu_Reload_Design()
+                    self.statusMessage.set("Auto-reloaded modified design: %s" % os.path.basename(self.DESIGN_FILE))
+                elif self._last_design_mtime is None:
+                    self._last_design_mtime = mtime
+            except Exception:
+                pass
+        self.master.after(1000, self._poll_auto_reload)
+
+    # --- 9. Pre-Fire Safety Prompt ---
+    def toggle_prefire_prompt(self):
+        self.extras.set_prefire_enabled(bool(self.prefire_prompt.get()))
+
+    def _confirm_prefire(self, operation_type):
+        if not self.prefire_prompt.get():
+            return True
+        lines = [
+            "About to start: %s" % (operation_type or "Laser Job"),
+            "",
+            "Quick Safety Checklist:",
+            "  • Water cooling pump ON & flowing?",
+            "  • Exhaust fan & air assist ON?",
+            "  • Lid closed & laser safety glasses on?",
+        ]
+        if self.active_dial_note:
+            lines.append("")
+            lines.append("Active Dial / mA Reminder:")
+            lines.append("  → %s" % self.active_dial_note)
+        lines.append("")
+        lines.append("Proceed to fire laser?")
+        return tkinter.messagebox.askyesno("Pre-Fire Safety Check", "\n".join(lines))
         ################################################################################
         
         
@@ -6463,6 +7102,4 @@ if DEBUG:
     import inspect
 debug_message("Debuging is turned on.")
 
-macOS_blank_fix_enabled = False
-macOS_blank_fix(root)
 root.mainloop()

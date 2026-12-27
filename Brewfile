@@ -1,5 +1,7 @@
+# Runtime dependencies
+brew "libusb"
+cask "inkscape"
+
+# Build dependencies (only needed to rebuild from source)
 brew "pyenv"
 brew "tcl-tk"
-brew "python-tk"
-brew "libusb", args: ["build-from-source"]
-cask "inkscape"

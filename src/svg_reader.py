@@ -136,7 +136,9 @@ class SVG_READER(inkex.Effect):
         self.inkscape_exe_list.append("C:\\Program Files (x86)\\Inkscape\\inkscape.exe")
         self.inkscape_exe_list.append("/usr/bin/inkscape")
         self.inkscape_exe_list.append("/usr/local/bin/inkscape")
+        self.inkscape_exe_list.append("/opt/homebrew/bin/inkscape")
         self.inkscape_exe_list.append("/Applications/Inkscape.app/Contents/Resources/bin/inkscape")
+        self.inkscape_exe_list.append("/Applications/Inkscape.app/Contents/MacOS/inkscape")
         self.inkscape_exe_list.append("/Applications/Inkscape.app/Contents/MacOS/Inkscape")
         self.inkscape_exe = None
         self.lines =[]
@@ -177,12 +179,20 @@ class SVG_READER(inkex.Effect):
                 raise Exception(e)
 
     def set_inkscape_path(self,PATH):
-        if PATH!=None:
+        if PATH!=None and PATH!="":
             self.inkscape_exe_list.insert(0,PATH)
         for location in self.inkscape_exe_list:
             if ( os.path.isfile( location ) ):
                 self.inkscape_exe=location
                 break
+        if self.inkscape_exe is None:
+            try:
+                from shutil import which
+                found = which("inkscape")
+                if found:
+                    self.inkscape_exe = found
+            except Exception:
+                pass
 
     def colmod(self,r,g,b,path_id):
         changed=False

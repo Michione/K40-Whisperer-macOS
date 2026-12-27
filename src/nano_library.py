@@ -22,8 +22,10 @@ try:
     import usb.core
     import usb.util
     import usb.backend.libusb0
+    import usb.backend.libusb1
 except:
     print("Unable to load USB library (Sending data to Laser will not work.)")
+import ctypes.util
 import sys
 import struct
 import os
@@ -348,22 +350,49 @@ class K40_CLASS:
                 except usb.core.USBError as e:
                     print ("Could not detatch from ch341 linux driver: %s" % str(e))
     
+    def _get_usb_backend(self):
+        if sys.platform == 'darwin':
+            candidates = []
+            meipass = getattr(sys, '_MEIPASS', None)
+            if meipass:
+                candidates.append(os.path.join(meipass, 'libusb-1.0.dylib'))
+                candidates.append(os.path.join(meipass, 'libusb-1.0.0.dylib'))
+            candidates.extend([
+                '/opt/homebrew/lib/libusb-1.0.dylib',
+                '/usr/local/lib/libusb-1.0.dylib',
+            ])
+            def _find_macos_libusb(name):
+                for path in candidates:
+                    if os.path.isfile(path):
+                        return path
+                return ctypes.util.find_library(name)
+            backend = usb.backend.libusb1.get_backend(find_library=_find_macos_libusb)
+            if backend is not None:
+                return backend
+
+        backend = usb.backend.libusb0.get_backend()
+        if backend is None and os.name == 'nt':
+            exedir = os.path.dirname(sys.executable)
+            os.environ['PATH'] = exedir + os.pathsep + os.environ['PATH']
+            backend = usb.backend.libusb0.get_backend()
+        return backend
+
     def initialize_device(self,USB_Location=None,verbose=False):
         try:
             self.release_usb()
         except:
             pass
 
-        backend  = usb.backend.libusb0.get_backend()
-        if backend==None and os.name == 'nt':
-            exedir = os.path.dirname(sys.executable)
-            os.environ['PATH'] = exedir + os.pathsep + os.environ['PATH']
+        backend = self._get_usb_backend()
+        find_kwargs = {'idVendor': 0x1a86, 'idProduct': 0x5512}
+        if backend is not None:
+            find_kwargs['backend'] = backend
             
         # Find a laser device
         self.dev = None
         laser_cnt=0
         if USB_Location == None:
-            for device in usb.core.find(idVendor=0x1a86, idProduct=0x5512, find_all=True):
+            for device in usb.core.find(find_all=True, **find_kwargs):
                 self.dev=device
                 try:
                     # detach device from linux kernel driver
@@ -377,7 +406,7 @@ class K40_CLASS:
                 except:
                     self.dev = None
         else:
-            self.dev = usb.core.find(idVendor=0x1a86, idProduct=0x5512, bus=USB_Location[0], address=USB_Location[1])
+            self.dev = usb.core.find(bus=USB_Location[0], address=USB_Location[1], **find_kwargs)
             #  detach device from linux kernel driver
             self.detach_ch341_kernel_driver(device=self.dev)
             self.dev.set_configuration()

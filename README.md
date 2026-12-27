@@ -1,58 +1,76 @@
-# Archived repo
+# K40 Whisperer for macOS (Enhanced Fork)
 
-I no longer own a K40, so I can't test and properly mantain this build. This repository is just an archive of previous builds.
+> [!WARNING]
+> **Work in Progress — Not Tested Yet:** This fork is under active development and has not been tested on a K40 laser cutter yet. Use with caution and supervise the machine at all times.
 
-# K40 Whisperer for macOS
+An actively modernized macOS fork of [Scorchworks K40 Whisperer](https://www.scorchworks.com/K40whisperer/k40whisperer.html) (based on [rsre/K40-Whisperer-macOS](https://github.com/rsre/K40-Whisperer-macOS)), adding alignment, batching, and cut-quality tools alongside Apple Silicon & modern macOS packaging fixes.
 
-Packaging of Scorchworks K40 Whisperer as a macOS Application. In this repo you can find the necessary files to build K40 Whisperer for macOS. The files regarding Linux and Windows systems have been removed.
-
-> K40 Whisperer is an alternative to the the Laser Draw (LaserDRW) program that comes with the cheap Chinese laser cutters available on E-Bay and Amazon. K40 Whisperer reads SVG and DXF files,interprets the data and sends commands to the K40 controller to move the laser head and control the laser accordingly. K40 Whisperer does not require a USB key (dongle) to function.
+> K40 Whisperer is an alternative to the Laser Draw (LaserDRW) program that comes with Chinese K40 laser cutters. It reads SVG, DXF, and G-Code files and sends commands directly to the K40 controller without requiring a USB dongle.
 
 ![K40 Whisperer running on macOS](./K40-Whisperer-running-on-macOS.png "K40 Whisperer on macOS")
 
-The official K40 Whisperer and instructions are at Scorchworks:
+---
 
-> http://www.scorchworks.com/K40whisperer/k40whisperer.html
+## What's New in This Fork
 
-This fork is to add packaging and minor fixes to work on macOS systems, creating a clickable application that can be installed on any macOS system. This eliminates having to run K40 Whisperer from a Terminal prompt.
+### Alignment & Framing
+* **Continuous Contour Trace Loop** (`Tools → Loop Trace Design Boundary`, `⌘⇧T`, or checkbox in `⌘T`): Repeatedly traces the design contour pass-by-pass so you can align your workpiece under the red dot until you press **Pause / Stop** or `Esc`.
 
-## Running The Packaged Application
+* **Square (Bounding-Box) Frame & Contour (Hull) Frame**: Switch between rectangular bounding-box framing and convex-hull contour framing inside `Tools → Trace Design Boundary` (`⌘T`).
+* **Click-to-Move on Canvas** (`Tools → Click-to-Move on Canvas`): Click anywhere on the bed preview to rapid-move the laser head directly to that point.
+* **Saved Jig Positions** (`Tools → Saved Jig Positions...`): Save repeatable named `(X, Y)` bed coordinates for one-click `Home → GoTo` alignment.
 
-[Download](https://github.com/rsre/k40-whisperer-macOS/releases) the latest macOS package.
+### Cut Quality (Vector Cut)
+* **Kerf Offset, Closed-Loop Overcut & Tabs / Bridges** (`Settings → Cut Quality (Kerf / Overcut / Tabs)...`):
+  * **Kerf Offset**: Expand or shrink closed vector cut loops using `pyclipper` for tight press-fit joints.
+  * **Closed-Loop Overcut**: Extend closed cut paths past the start point for clean seams.
+  * **Tabs / Bridges**: Leave uncut bridges of configurable width and spacing so small parts stay held in place.
 
-K40 Whisperer requires a few dependencies that are not installed as part of the application bundle. You will need to install these yourself to have a functioning application.
+### Workflow & Batching
+* **Grid Array** (`Tools → Grid Array (Repeat Design)...`): Duplicate vector and raster designs into a `Rows × Columns` grid with configurable X/Y gaps.
+* **Quick Resize** (`Tools → Resize Design...`): Scale loaded vector + raster designs to an exact width or height with optional aspect-ratio lock.
+* **Auto-Reload on File Change** (`File → Auto-Reload on File Change`): Automatically reloads the current design whenever you save it in Inkscape.
+* **Open Recent** (`File → Open Recent`): Quick access to your last 10 opened designs.
 
-* [Homebrew](https://brew.sh/) Not required but **strongly recomended**
-* [libusb](https://libusb.info) for access to the USB port(s)
-* [inkscape](https://inkscape.org) for drawing and rasterization
+### K40 Safety & Quality of Life
+* **Material Presets with Manual Dial / mA Reminders** (`Tools → Material Presets (Dial Notes)...`): Save speeds, passes, halftone mode, and a reminder note for your K40's manual power dial / mA setting.
+* **Pre-Fire Safety Prompt** (`Settings → Pre-Fire Safety Prompt`): Optional pre-job checklist (water pump, exhaust/air assist, lid & glasses, plus active dial/mA reminder) before firing.
+* **Live Remaining Time (ETA)**: Displays elapsed and estimated remaining time in the status bar while sending laser data.
 
-These dependencies are best installed with [Homebrew](https://brew.sh/) in a `Terminal` window as follows. This only needs to be done once on your system.
+### macOS & Packaging Modernization
+* **Apple Silicon & Modern Tk Fixes**: Fixed Tcl/Tk 9.x negative canvas width crash on startup, added `/opt/homebrew/bin/inkscape` and case-sensitive APFS Inkscape path detection, and added `libusb-1.0` backend discovery + `.app` bundling.
+* **macOS Sleep Prevention**: Uses `caffeinate` during active laser jobs so macOS doesn't sleep mid-engrave.
+* **Rebuilt Packaging & CI**: Fixed `build_macOS.sh` DMG staging (`UDZO` compressed DMG with `/Applications` symlink), modernized `src/k40_whisperer.spec` (dynamic version, `NSPrincipalClass`, `upx=False`), pinned `src/requirements.txt`, removed unused assets, and added a GitHub Actions `macos-latest` build workflow.
 
-Install HomeBrew (only if you don't have it):
+---
+
+## Running from Source (macOS)
+
+Install [Homebrew](https://brew.sh/) (if needed), then install Inkscape, `libusb`, and Python Tk:
 ```sh
-/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/master/install.sh)"
+brew install --cask inkscape
+brew install libusb python@3.12 python-tk@3.12
 ```
-Install Dependencies from Brewfile:
+
+Create a virtual environment and run:
 ```sh
-brew bundle install
+/opt/homebrew/bin/python3.12 -m venv .venv
+.venv/bin/pip install -r src/requirements.txt
+.venv/bin/python src/k40_whisperer.py
 ```
 
-You need not read any further in this document. You should be able to run K40 Whisperer.
+## Building the macOS `.app` Bundle & `.dmg`
 
-## Rebuilding from Source (macOS)
+Run `./build_macOS.sh` from the repository root to create `K40 Whisperer.app` in `./dist`.
 
-In the main directory run `build_macOS.sh`. This will create a clickable macOS Application in the `./dist` directory named `K40 Whisperer.app` that can then be distributed or moved to your Applications folder. See the following sections for details based on your chosen Python version.
+Options:
+* `-s` — Setup build environment (Homebrew, `Brewfile`, `pyenv`)
+* `-d` — Also build a compressed `.dmg` disk image in `./dist`
+* `-e` — Keep the temporary Python virtual environment after building
+* `-v` — Verbose PyInstaller output
+* `-h` — Show usage help
 
-## macOS Build Notes
-
-This fork adds the following files to Scorch's work
-
-* `build_macOS.sh` -- bash build script to build and create application bundle.
-* `emblem.icns` -- Icons for macOS application bundle
-
-When a new source package is released by Scorch, the general update process is:
-1. Download and extract the new source code
-2. Merge the new changes into this repo
-3. Run `build_macOS.sh`
-4. Test the new version
-5. Upload to GitHub
+Example:
+```sh
+./build_macOS.sh -d
+```

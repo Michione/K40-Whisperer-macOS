@@ -1,0 +1,408 @@
+"""
+K40 Whisperer macOS Extensions
+Pure-Python geometry helpers, material/jig preset storage, and ETA formatting.
+"""
+
+import json
+import math
+import os
+
+try:
+    import pyclipper
+    HAS_PYCLIPPER = True
+except Exception:
+    HAS_PYCLIPPER = False
+
+
+DEFAULT_MATERIAL_PRESETS = [
+    {
+        "name": "3mm Birch Plywood - Cut",
+        "reng_feed": "150",
+        "veng_feed": "40",
+        "vcut_feed": "10",
+        "reng_passes": "1",
+        "veng_passes": "1",
+        "vcut_passes": "2",
+        "halftone": 0,
+        "dial_note": "Dial ~12 mA (35-40%), air assist ON",
+    },
+    {
+        "name": "3mm Acrylic - Cut",
+        "reng_feed": "200",
+        "veng_feed": "50",
+        "vcut_feed": "12",
+        "reng_passes": "1",
+        "veng_passes": "1",
+        "vcut_passes": "1",
+        "halftone": 0,
+        "dial_note": "Dial ~12-14 mA (40-45%), remove masking if engraving",
+    },
+    {
+        "name": "Wood / Bamboo - Raster Engrave",
+        "reng_feed": "200",
+        "veng_feed": "50",
+        "vcut_feed": "10",
+        "reng_passes": "1",
+        "veng_passes": "1",
+        "vcut_passes": "1",
+        "halftone": 1,
+        "dial_note": "Dial ~7-9 mA (20-25%)",
+    },
+    {
+        "name": "Slate / Anodized Aluminum - Engrave",
+        "reng_feed": "220",
+        "veng_feed": "60",
+        "vcut_feed": "10",
+        "reng_passes": "1",
+        "veng_passes": "1",
+        "vcut_passes": "1",
+        "halftone": 1,
+        "dial_note": "Dial ~6-8 mA (18-22%)",
+    },
+]
+
+
+class ExtrasStore:
+    """JSON persistence for recent files, jig positions, material presets, and preferences."""
+
+    def __init__(self, path=None):
+        if path is None:
+            path = os.path.join(os.path.expanduser("~"), ".k40_whisperer_extras.json")
+        self.path = path
+        self.data = {
+            "recent_files": [],
+            "jig_positions": [],
+            "material_presets": list(DEFAULT_MATERIAL_PRESETS),
+            "prefire_enabled": False,
+        }
+        self.load()
+
+    def load(self):
+        if not os.path.isfile(self.path):
+            return
+        try:
+            with open(self.path, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                for key in ("recent_files", "jig_positions", "material_presets", "prefire_enabled"):
+                    if key in loaded:
+                        self.data[key] = loaded[key]
+        except Exception:
+            pass
+
+    def save(self):
+        try:
+            with open(self.path, "w", encoding="utf-8") as f:
+                json.dump(self.data, f, indent=2)
+        except Exception:
+            pass
+
+    def add_recent_file(self, filepath, max_items=10):
+        if not filepath or not os.path.isfile(filepath):
+            return
+        filepath = os.path.abspath(filepath)
+        recents = [p for p in self.data.get("recent_files", []) if p != filepath]
+        recents.insert(0, filepath)
+        self.data["recent_files"] = recents[:max_items]
+        self.save()
+
+    def get_recent_files(self):
+        return [p for p in self.data.get("recent_files", []) if os.path.isfile(p)]
+
+    def get_jig_positions(self):
+        return list(self.data.get("jig_positions", []))
+
+    def save_jig_position(self, name, x, y, units):
+        positions = [p for p in self.data.get("jig_positions", []) if p.get("name") != name]
+        positions.append({"name": name, "x": float(x), "y": float(y), "units": units})
+        self.data["jig_positions"] = positions
+        self.save()
+
+    def delete_jig_position(self, name):
+        self.data["jig_positions"] = [
+            p for p in self.data.get("jig_positions", []) if p.get("name") != name
+        ]
+        self.save()
+
+    def get_material_presets(self):
+        return list(self.data.get("material_presets", []))
+
+    def save_material_preset(self, preset):
+        name = preset.get("name", "").strip()
+        if not name:
+            return
+        presets = [p for p in self.data.get("material_presets", []) if p.get("name") != name]
+        presets.append(preset)
+        self.data["material_presets"] = presets
+        self.save()
+
+    def delete_material_preset(self, name):
+        self.data["material_presets"] = [
+            p for p in self.data.get("material_presets", []) if p.get("name") != name
+        ]
+        self.save()
+
+    def get_prefire_enabled(self):
+        return bool(self.data.get("prefire_enabled", False))
+
+    def set_prefire_enabled(self, enabled):
+        self.data["prefire_enabled"] = bool(enabled)
+        self.save()
+
+
+def _split_loops(ecoords):
+    """Split flat ecoords [[x, y, loop_id, ...], ...] into list of point lists per loop."""
+    if not ecoords:
+        return []
+    loops = []
+    current = [ecoords[0]]
+    last_id = ecoords[0][2]
+    for pt in ecoords[1:]:
+        if pt[2] != last_id:
+            loops.append(current)
+            current = [pt]
+            last_id = pt[2]
+        else:
+            current.append(pt)
+    loops.append(current)
+    return loops
+
+
+def _is_closed_loop(pts, tol=1e-4):
+    if len(pts) < 3:
+        return False
+    return math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) <= tol
+
+
+def make_square_frame_coords(xmin, xmax, ymin, ymax, gap=0.0):
+    """Build a closed rectangular bounding-box ecoords path (with optional outward gap)."""
+    x0 = xmin - gap
+    x1 = xmax + gap
+    y0 = ymin - gap
+    y1 = ymax + gap
+    return [
+        [x0, y1, 0],
+        [x1, y1, 0],
+        [x1, y0, 0],
+        [x0, y0, 0],
+        [x0, y1, 0],
+    ]
+
+
+def apply_kerf_offset(ecoords, kerf_in):
+    """Offset closed vector loops outward (+kerf_in) or inward (-kerf_in) using pyclipper."""
+    if not ecoords or abs(kerf_in) < 1e-6 or not HAS_PYCLIPPER:
+        return ecoords
+
+    scale = 10000.0
+    result = []
+    loop_id = 0
+
+    for pts in _split_loops(ecoords):
+        if not _is_closed_loop(pts):
+            for pt in pts:
+                new_pt = list(pt)
+                new_pt[2] = loop_id
+                result.append(new_pt)
+            loop_id += 1
+            continue
+
+        poly = [(int(round(p[0] * scale)), int(round(p[1] * scale))) for p in pts[:-1]]
+        if len(poly) < 3:
+            continue
+
+        pco = pyclipper.PyclipperOffset()
+        pco.AddPath(poly, pyclipper.JT_ROUND, pyclipper.ET_CLOSEDPOLYGON)
+        solution = pco.Execute(kerf_in * scale)
+
+        for sol_path in solution:
+            if len(sol_path) < 3:
+                continue
+            for x_i, y_i in sol_path:
+                result.append([x_i / scale, y_i / scale, loop_id])
+            result.append([sol_path[0][0] / scale, sol_path[0][1] / scale, loop_id])
+            loop_id += 1
+
+    return result
+
+
+def apply_overcut(ecoords, overcut_in):
+    """Extend each closed loop past its start point by overcut_in distance."""
+    if not ecoords or overcut_in <= 1e-6:
+        return ecoords
+
+    result = []
+    for pts in _split_loops(ecoords):
+        loop_out = [list(p) for p in pts]
+        if _is_closed_loop(pts):
+            remaining = overcut_in
+            loop_id = pts[0][2]
+            for i in range(len(pts) - 1):
+                if remaining <= 1e-6:
+                    break
+                x0, y0 = pts[i][0], pts[i][1]
+                x1, y1 = pts[i + 1][0], pts[i + 1][1]
+                seg_len = math.hypot(x1 - x0, y1 - y0)
+                if seg_len < 1e-9:
+                    continue
+                if seg_len <= remaining:
+                    extra = list(pts[i + 1])
+                    extra[2] = loop_id
+                    loop_out.append(extra)
+                    remaining -= seg_len
+                else:
+                    t = remaining / seg_len
+                    nx = x0 + t * (x1 - x0)
+                    ny = y0 + t * (y1 - y0)
+                    extra = list(pts[i + 1])
+                    extra[0] = nx
+                    extra[1] = ny
+                    extra[2] = loop_id
+                    loop_out.append(extra)
+                    remaining = 0.0
+                    break
+        result.extend(loop_out)
+    return result
+
+
+def apply_tabs(ecoords, tab_width_in, tab_spacing_in):
+    """Insert uncut bridges (tabs) of width tab_width_in every tab_spacing_in on closed loops."""
+    if not ecoords or tab_width_in <= 1e-6 or tab_spacing_in <= tab_width_in:
+        return ecoords
+
+    result = []
+    next_loop_id = 0
+
+    for pts in _split_loops(ecoords):
+        if not _is_closed_loop(pts):
+            for p in pts:
+                np = list(p)
+                np[2] = next_loop_id
+                result.append(np)
+            next_loop_id += 1
+            continue
+
+        # Compute cumulative arc lengths along the closed loop
+        cum = [0.0]
+        for i in range(len(pts) - 1):
+            d = math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1])
+            cum.append(cum[-1] + d)
+        perimeter = cum[-1]
+
+        if perimeter <= tab_spacing_in:
+            for p in pts:
+                np = list(p)
+                np[2] = next_loop_id
+                result.append(np)
+            next_loop_id += 1
+            continue
+
+        # Determine tab intervals [start, end] centered at k * tab_spacing_in
+        num_tabs = max(1, int(perimeter // tab_spacing_in))
+        actual_spacing = perimeter / num_tabs
+        half_w = tab_width_in / 2.0
+        gaps = []
+        for k in range(num_tabs):
+            center = (k + 0.5) * actual_spacing
+            gaps.append((max(0.0, center - half_w), min(perimeter, center + half_w)))
+
+        # Build keep intervals complementary to gaps
+        keeps = []
+        cursor = 0.0
+        for g0, g1 in gaps:
+            if g0 > cursor + 1e-6:
+                keeps.append((cursor, g0))
+            cursor = max(cursor, g1)
+        if perimeter > cursor + 1e-6:
+            keeps.append((cursor, perimeter))
+
+        def _interp(dist):
+            for i in range(len(cum) - 1):
+                if cum[i] <= dist <= cum[i + 1]:
+                    seg = cum[i + 1] - cum[i]
+                    t = 0.0 if seg < 1e-9 else (dist - cum[i]) / seg
+                    x = pts[i][0] + t * (pts[i + 1][0] - pts[i][0])
+                    y = pts[i][1] + t * (pts[i + 1][1] - pts[i][1])
+                    return x, y
+            return pts[-1][0], pts[-1][1]
+
+        for k0, k1 in keeps:
+            sx, sy = _interp(k0)
+            seg_pts = [[sx, sy, next_loop_id]]
+            for i in range(1, len(pts) - 1):
+                if k0 < cum[i] < k1:
+                    seg_pts.append([pts[i][0], pts[i][1], next_loop_id])
+            ex, ey = _interp(k1)
+            seg_pts.append([ex, ey, next_loop_id])
+            if len(seg_pts) >= 2:
+                result.extend(seg_pts)
+                next_loop_id += 1
+
+    return result
+
+
+def apply_grid_array(ecoords, rows, cols, dx_in, dy_in):
+    """Duplicate vector ecoords into a rows x cols grid with pitch (dx_in, dy_in)."""
+    if not ecoords or (rows <= 1 and cols <= 1):
+        return ecoords
+
+    loops = _split_loops(ecoords)
+    result = []
+    loop_id = 0
+    for r in range(rows):
+        for c in range(cols):
+            ox = c * dx_in
+            oy = -r * dy_in  # Y grows downward in K40 Whisperer bed coordinates
+            for pts in loops:
+                for p in pts:
+                    np = list(p)
+                    np[0] = p[0] + ox
+                    np[1] = p[1] + oy
+                    np[2] = loop_id
+                    result.append(np)
+                loop_id += 1
+    return result
+
+
+def apply_grid_array_image(pil_img, rows, cols, gap_x_px, gap_y_px):
+    """Tile a PIL raster image into a rows x cols grid with pixel gaps."""
+    if pil_img is None or (rows <= 1 and cols <= 1):
+        return pil_img
+    from PIL import Image
+
+    w, h = pil_img.size
+    gx = max(0, int(round(gap_x_px)))
+    gy = max(0, int(round(gap_y_px)))
+    total_w = cols * w + (cols - 1) * gx
+    total_h = rows * h + (rows - 1) * gy
+
+    bg = 255 if pil_img.mode in ("L", "1") else (255, 255, 255)
+    tiled = Image.new(pil_img.mode, (total_w, total_h), bg)
+    for r in range(rows):
+        for c in range(cols):
+            tiled.paste(pil_img, (c * (w + gx), r * (h + gy)))
+    return tiled
+
+
+def scale_ecoords(ecoords, scale_x, scale_y, origin_x, origin_y):
+    """Scale vector ecoords around (origin_x, origin_y)."""
+    if not ecoords:
+        return ecoords
+    out = []
+    for p in ecoords:
+        np = list(p)
+        np[0] = origin_x + (p[0] - origin_x) * scale_x
+        np[1] = origin_y + (p[1] - origin_y) * scale_y
+        out.append(np)
+    return out
+
+
+def format_eta(elapsed_sec, fraction_done):
+    """Return formatted elapsed & ETA string, or elapsed-only if too early to estimate."""
+    el_m, el_s = divmod(max(0, int(elapsed_sec)), 60)
+    if fraction_done <= 0.01 or elapsed_sec < 1.5:
+        return "Elapsed %02d:%02d" % (el_m, el_s)
+    total_est = elapsed_sec / min(1.0, fraction_done)
+    rem = max(0, int(total_est - elapsed_sec))
+    rem_m, rem_s = divmod(rem, 60)
+    return "Elapsed %02d:%02d | ETA ~%02d:%02d" % (el_m, el_s, rem_m, rem_s)
