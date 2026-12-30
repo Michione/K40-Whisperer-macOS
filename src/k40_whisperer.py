@@ -59,6 +59,14 @@ if VERSION == 3:
     from tkinter.filedialog import *
     import tkinter.messagebox
     import tkinter.simpledialog
+    _orig_setup_dialog = getattr(tkinter.simpledialog, "_setup_dialog", None)
+    if _orig_setup_dialog is not None:
+        def _safe_setup_dialog(w):
+            try:
+                _orig_setup_dialog(w)
+            except TclError:
+                pass
+        tkinter.simpledialog._setup_dialog = _safe_setup_dialog
     MAXINT = sys.maxsize
     def trace_variable(variable, callback):
         return variable.trace_add("write", callback)
@@ -132,7 +140,10 @@ class StatusBarLabel(Label):
         if bg is not None and 'fg' not in kw and 'foreground' not in kw:
             bg_norm = str(bg).strip().lower()
             kw['fg'] = 'white' if bg_norm in self._DARK_BGS else 'black'
-        return super().configure(cnf, **kw)
+        try:
+            return super().configure(cnf, **kw)
+        except TclError:
+            return None
 
     config = configure
 
@@ -364,6 +375,7 @@ class Application(Frame):
         # Extensions state
         self.extras = k40_extensions.ExtrasStore()
         self.click_to_move_mode = BooleanVar()
+        self.click_to_inspect_mode = BooleanVar()
         self._canvas_bed_bounds = None
         self.kerf_offset = StringVar()
         self.cut_overcut = StringVar()
@@ -377,6 +389,10 @@ class Application(Frame):
         self._current_operation_type = None
         self._ref_cal_mode = False
         self._ref_cal_points = []
+        self._resize_pts = [None, None]
+        self._resize_mode = "rect_fit"
+        self._resize_center = True
+        self._resize_win = None
 
         # Reference Photo Underlay (visual-only sublayer, never sent to laser)
         self.ref_img_pil = None
@@ -929,6 +945,7 @@ class Application(Frame):
         top_Tools.add("command", label = "Trace Design Boundary", command = self.TRACE_Settings_Window, accelerator="Command-t")
         top_Tools.add("command", label = "Loop Trace Design Boundary", command = self.Loop_Trace_Eng, accelerator="Command-Shift-t")
         top_Tools.add_checkbutton(label = "Click-to-Move on Canvas", variable=self.click_to_move_mode, command=self.toggle_click_to_move)
+        top_Tools.add_checkbutton(label = "Click-to-Inspect Head Only (Keep Cut Area)", variable=self.click_to_inspect_mode, command=self.toggle_click_to_inspect)
         top_Tools.add("command", label = "Saved Jig Positions...", command = self.JIG_Positions_Window)
         top_Tools.add("command", label = "Reference Photo Overlay...", command = self.REF_Photo_Window)
         top_Tools.add_separator()
@@ -5435,6 +5452,124 @@ class Application(Frame):
             head_offset=False
         
         self.Plot_circle(self.laserX+xoff,self.laserY+yoff,x_lft,y_top,self.PlotScale,dot_col,radius=5,cross_hair=head_offset)
+        self._draw_resize_points_overlay(x_lft, y_top)
+
+    def _draw_resize_points_overlay(self, x_lft, y_top):
+        pts = getattr(self, "_resize_pts", None)
+        if not pts or (pts[0] is None and pts[1] is None):
+            return
+        if self.PlotScale <= 0:
+            return
+
+        maxx = float(self.LaserXsize.get()) / self.units_scale
+        home_ur = bool(self.HomeUR.get())
+
+        def to_canvas(x_in, y_in):
+            if home_ur:
+                cx = x_lft + (maxx - x_in) / self.PlotScale
+            else:
+                cx = x_lft + x_in / self.PlotScale
+            cy = y_top - y_in / self.PlotScale
+            return cx, cy
+
+        tags = ("LaserTag", "ResizeOverlay")
+        p1, p2 = pts[0], pts[1]
+
+        # Draw bounding box / dimension line when both points exist
+        if p1 is not None and p2 is not None:
+            x1, y1 = p1
+            x2, y2 = p2
+            cx1, cy1 = to_canvas(x1, y1)
+            cx2, cy2 = to_canvas(x2, y2)
+            mode = getattr(self, "_resize_mode", "rect_fit")
+
+            if mode in ("rect_fit", "rect_stretch"):
+                self.segID.append(
+                    self.PreviewCanvas.create_rectangle(
+                        cx1, cy1, cx2, cy2,
+                        outline="#ff6600", width=2, dash=(6, 4), tags=tags
+                    )
+                )
+                # In rect_fit mode, also preview the aspect-fitted inner box
+                if mode == "rect_fit":
+                    xmin, xmax, ymin, ymax = self.Get_Design_Bounds()
+                    cur_w = xmax - xmin
+                    cur_h = ymax - ymin
+                    box_w = abs(x2 - x1)
+                    box_h = abs(y2 - y1)
+                    if cur_w > 1e-6 and cur_h > 1e-6 and box_w > 1e-6 and box_h > 1e-6:
+                        s = min(box_w / cur_w, box_h / cur_h)
+                        fit_w = cur_w * s
+                        fit_h = cur_h * s
+                        x_orig = min(x1, x2)
+                        y_orig = max(y1, y2)
+                        if getattr(self, "_resize_center", True):
+                            fx1 = x_orig + (box_w - fit_w) / 2.0
+                            fy1 = y_orig - (box_h - fit_h) / 2.0
+                        else:
+                            fx1 = x_orig
+                            fy1 = y_orig
+                        fx2 = fx1 + fit_w
+                        fy2 = fy1 - fit_h
+                        fcx1, fcy1 = to_canvas(fx1, fy1)
+                        fcx2, fcy2 = to_canvas(fx2, fy2)
+                        self.segID.append(
+                            self.PreviewCanvas.create_rectangle(
+                                fcx1, fcy1, fcx2, fcy2,
+                                outline="#00aa55", width=2, dash=(3, 3), tags=tags
+                            )
+                        )
+            elif mode == "x_span":
+                self.segID.append(
+                    self.PreviewCanvas.create_line(
+                        cx1, cy1, cx2, cy1,
+                        fill="#ff6600", width=2, dash=(6, 4), tags=tags
+                    )
+                )
+                for cx in (cx1, cx2):
+                    self.segID.append(
+                        self.PreviewCanvas.create_line(
+                            cx, cy1 - 8, cx, cy1 + 8,
+                            fill="#ff6600", width=2, tags=tags
+                        )
+                    )
+            elif mode == "y_span":
+                self.segID.append(
+                    self.PreviewCanvas.create_line(
+                        cx1, cy1, cx1, cy2,
+                        fill="#ff6600", width=2, dash=(6, 4), tags=tags
+                    )
+                )
+                for cy in (cy1, cy2):
+                    self.segID.append(
+                        self.PreviewCanvas.create_line(
+                            cx1 - 8, cy, cx1 + 8, cy,
+                            fill="#ff6600", width=2, tags=tags
+                        )
+                    )
+
+        # Draw P1 / P2 crosshairs and labels
+        for idx, pt in enumerate((p1, p2)):
+            if pt is None:
+                continue
+            cx, cy = to_canvas(pt[0], pt[1])
+            col = "#ff6600" if idx == 0 else "#0077cc"
+            r = 7
+            self.segID.append(
+                self.PreviewCanvas.create_line(cx - r, cy, cx + r, cy, fill=col, width=2, tags=tags)
+            )
+            self.segID.append(
+                self.PreviewCanvas.create_line(cx, cy - r, cx, cy + r, fill=col, width=2, tags=tags)
+            )
+            self.segID.append(
+                self.PreviewCanvas.create_oval(cx - 4, cy - 4, cx + 4, cy + 4, outline=col, width=2, tags=tags)
+            )
+            self.segID.append(
+                self.PreviewCanvas.create_text(
+                    cx + 10, cy - 10, text="P%d" % (idx + 1),
+                    fill=col, font=("TkDefaultFont", 10, "bold"), anchor="sw", tags=tags
+                )
+            )
         
     def Plot_Raster(self, XX, YY, Xleft, Ytop, PlotScale, im):
         if (self.HomeUR.get()):
@@ -6269,22 +6404,38 @@ class Application(Frame):
     #                     Extensions (LightBurn-style tools)                       #
     ################################################################################
 
-    # --- 1. Click-to-Move on Canvas ---
+    # --- 1. Click-to-Move & Click-to-Inspect on Canvas ---
     def toggle_click_to_move(self):
         if self.click_to_move_mode.get():
+            self.click_to_inspect_mode.set(False)
             self.PreviewCanvas.configure(cursor="crosshair")
-            self.statusMessage.set("Click-to-Move ACTIVE: Click anywhere on the bed preview to move laser head.")
+            self.statusMessage.set("Click-to-Move ACTIVE: Click anywhere on the bed preview to move cut origin.")
             self.statusbar.configure(bg="light green")
         else:
-            self.PreviewCanvas.configure(cursor="")
+            if not self.click_to_inspect_mode.get():
+                self.PreviewCanvas.configure(cursor="")
             self.statusMessage.set("Click-to-Move disabled.")
+            self.statusbar.configure(bg="white")
+
+    def toggle_click_to_inspect(self):
+        if self.click_to_inspect_mode.get():
+            self.click_to_move_mode.set(False)
+            self.PreviewCanvas.configure(cursor="crosshair")
+            self.statusMessage.set("Click-to-Inspect ACTIVE: Click anywhere on the bed to move head WITHOUT moving cut area.")
+            self.statusbar.configure(bg="light sky blue")
+        else:
+            if not self.click_to_move_mode.get():
+                self.PreviewCanvas.configure(cursor="")
+            self.statusMessage.set("Click-to-Inspect disabled (cut area unchanged).")
             self.statusbar.configure(bg="white")
 
     def on_canvas_click_to_move(self, event):
         if self._ref_cal_mode and not self.GUI_Disabled:
             self._handle_ref_calibration_click(event)
             return
-        if not self.click_to_move_mode.get() or self.GUI_Disabled:
+        move_active = bool(self.click_to_move_mode.get())
+        inspect_active = bool(self.click_to_inspect_mode.get())
+        if (not move_active and not inspect_active) or self.GUI_Disabled:
             return
         if not self._canvas_bed_bounds:
             return
@@ -6298,6 +6449,20 @@ class Application(Frame):
 
         target_x_in = (1.0 - fx) * maxx if self.HomeUR.get() else fx * maxx
         target_y_in = -fy * maxy_len
+
+        if inspect_active:
+            off_x_mils = round((target_x_in - self.laserX) * 1000.0)
+            off_y_mils = round((target_y_in - self.laserY) * 1000.0)
+            self.move_head_window_temporary([off_x_mils, off_y_mils])
+            head_x = self.laserX + self.pos_offset[0] / 1000.0
+            head_y = self.laserY + self.pos_offset[1] / 1000.0
+            self.statusMessage.set(
+                "Inspect head at X=%.2f %s, Y=%.2f %s (Cut Area Fixed — Click-to-Inspect ACTIVE)"
+                % (head_x * self.units_scale, self.units.get(),
+                   -head_y * self.units_scale, self.units.get())
+            )
+            self.statusbar.configure(bg="light sky blue")
+            return
 
         dx_in = target_x_in - self.laserX
         dy_in = target_y_in - self.laserY
@@ -6504,10 +6669,20 @@ class Application(Frame):
         Button(frame, text="Apply Grid", command=apply_grid, width=12).grid(row=4, column=0, pady=10, padx=4)
         Button(frame, text="Cancel", command=win.destroy, width=10).grid(row=4, column=1, pady=10, padx=4)
 
-    # --- 5. Quick Resize Design ---
+    # --- 5. Quick Resize Design (Manual + 2-Point / Box-Fit from Laser Head) ---
     def RESIZE_Design_Window(self):
         if self.GUI_Disabled:
             return
+        if self._resize_win is not None:
+            try:
+                if self._resize_win.winfo_exists():
+                    self._resize_win.lift()
+                    self._resize_win.focus_force()
+                    return
+            except Exception:
+                pass
+            self._resize_win = None
+
         xmin, xmax, ymin, ymax = self.Get_Design_Bounds()
         cur_w = (xmax - xmin) * self.units_scale
         cur_h = (ymax - ymin) * self.units_scale
@@ -6515,10 +6690,11 @@ class Application(Frame):
             message_box("Resize Design", "No design loaded to resize.")
             return
 
+        # Non-modal window so the user can freely jog the laser head in the main window
         win = Toplevel(self.master)
         win.title("Resize Design")
         win.resizable(0, 0)
-        win.grab_set()
+        self._resize_win = win
 
         frame = Frame(win, padx=14, pady=12)
         frame.pack(fill=BOTH, expand=True)
@@ -6527,8 +6703,81 @@ class Application(Frame):
         w_var = StringVar(value="%.2f" % cur_w)
         h_var = StringVar(value="%.2f" % cur_h)
         lock_var = BooleanVar(value=True)
+        mode_var = StringVar(value="rect_fit")
+        move_to_box_var = BooleanVar(value=True)
+        center_in_box_var = BooleanVar(value=True)
+        live_head_var = StringVar(value="")
+        p1_var = StringVar(value="(not captured)")
+        p2_var = StringVar(value="(not captured)")
+        span_var = StringVar(value="Measured Span: —")
+
         aspect = cur_w / cur_h
         updating = [False]
+        self._resize_pts = [None, None]
+        self._resize_mode = mode_var.get()
+        self._resize_center = bool(center_in_box_var.get())
+
+        def get_head_in():
+            return (
+                self.laserX + self.pos_offset[0] / 1000.0,
+                self.laserY + self.pos_offset[1] / 1000.0,
+            )
+
+        def fmt_pt(pt):
+            if pt is None:
+                return "(not captured)"
+            return "(%.2f, %.2f) %s" % (pt[0] * self.units_scale, -pt[1] * self.units_scale, u)
+
+        def update_from_points():
+            self._resize_mode = mode_var.get()
+            self._resize_center = bool(center_in_box_var.get())
+            p1, p2 = self._resize_pts
+            p1_var.set(fmt_pt(p1))
+            p2_var.set(fmt_pt(p2))
+
+            if p1 is not None and p2 is not None:
+                dx = abs(p2[0] - p1[0]) * self.units_scale
+                dy = abs(p2[1] - p1[1]) * self.units_scale
+                span_var.set("Measured Span:  ΔX = %.2f %s   ΔY = %.2f %s" % (dx, u, dy, u))
+                mode = mode_var.get()
+                updating[0] = True
+                try:
+                    if mode == "rect_fit":
+                        if dx > 1e-6 and dy > 1e-6:
+                            s = min(dx / cur_w, dy / cur_h)
+                            w_var.set("%.2f" % (cur_w * s))
+                            h_var.set("%.2f" % (cur_h * s))
+                            lock_var.set(True)
+                    elif mode == "rect_stretch":
+                        if dx > 1e-6 and dy > 1e-6:
+                            w_var.set("%.2f" % dx)
+                            h_var.set("%.2f" % dy)
+                            lock_var.set(False)
+                    elif mode == "x_span":
+                        if dx > 1e-6:
+                            w_var.set("%.2f" % dx)
+                            if lock_var.get():
+                                h_var.set("%.2f" % (dx / aspect))
+                    elif mode == "y_span":
+                        if dy > 1e-6:
+                            h_var.set("%.2f" % dy)
+                            if lock_var.get():
+                                w_var.set("%.2f" % (dy * aspect))
+                finally:
+                    updating[0] = False
+            else:
+                span_var.set("Measured Span: —")
+
+            self.menu_View_Refresh()
+
+        def capture_point(idx):
+            pt = get_head_in()
+            self._resize_pts[idx] = pt
+            update_from_points()
+
+        def clear_points():
+            self._resize_pts = [None, None]
+            update_from_points()
 
         def on_w_change(*_):
             if updating[0] or not lock_var.get():
@@ -6559,11 +6808,94 @@ class Application(Frame):
         trace_variable(w_var, on_w_change)
         trace_variable(h_var, on_h_change)
 
-        Label(frame, text="Width (%s):" % u).grid(row=0, column=0, sticky=E, pady=4)
-        Entry(frame, textvariable=w_var, width=12, justify="center").grid(row=0, column=1, padx=6)
-        Label(frame, text="Height (%s):" % u).grid(row=1, column=0, sticky=E, pady=4)
-        Entry(frame, textvariable=h_var, width=12, justify="center").grid(row=1, column=1, padx=6)
-        Checkbutton(frame, text="Lock Aspect Ratio", variable=lock_var).grid(row=2, column=0, columnspan=2, pady=6)
+        # Header: current design + live laser head readout
+        info_frame = Frame(frame)
+        info_frame.grid(row=0, column=0, columnspan=3, sticky=EW, pady=(0, 8))
+        Label(
+            info_frame,
+            text="Current Design:  %.2f × %.2f %s" % (cur_w, cur_h, u),
+            anchor=W,
+        ).pack(fill=X)
+        Label(info_frame, textvariable=live_head_var, anchor=W, fg="#0055aa").pack(fill=X)
+
+        # Section 1: Fit to Laser Head Points
+        pts_box = LabelFrame(frame, text="Fit to Laser Head Points (jog head in main window)", padx=10, pady=8)
+        pts_box.grid(row=1, column=0, columnspan=3, sticky=EW, pady=(0, 8))
+
+        modes = [
+            ("Fit Rectangle (Keep Aspect)", "rect_fit"),
+            ("Fit Rectangle (Stretch X & Y)", "rect_stretch"),
+            ("2 Points along X (Set Width)", "x_span"),
+            ("2 Points along Y (Set Height)", "y_span"),
+        ]
+        for r_idx, (label_txt, val) in enumerate(modes):
+            Radiobutton(
+                pts_box,
+                text=label_txt,
+                variable=mode_var,
+                value=val,
+                command=update_from_points,
+                anchor=W,
+            ).grid(row=r_idx, column=0, columnspan=2, sticky=W)
+
+        Button(
+            pts_box, text="Capture Point 1", command=lambda: capture_point(0), width=15
+        ).grid(row=4, column=0, sticky=W, pady=(8, 2), padx=(0, 8))
+        Label(pts_box, textvariable=p1_var, anchor=W, width=22).grid(row=4, column=1, sticky=W, pady=(8, 2))
+
+        Button(
+            pts_box, text="Capture Point 2", command=lambda: capture_point(1), width=15
+        ).grid(row=5, column=0, sticky=W, pady=2, padx=(0, 8))
+        Label(pts_box, textvariable=p2_var, anchor=W, width=22).grid(row=5, column=1, sticky=W, pady=2)
+
+        Label(pts_box, textvariable=span_var, anchor=W).grid(row=6, column=0, columnspan=2, sticky=W, pady=(6, 4))
+
+        Checkbutton(
+            pts_box,
+            text="Move laser head to box origin after resize",
+            variable=move_to_box_var,
+        ).grid(row=7, column=0, columnspan=2, sticky=W)
+        Checkbutton(
+            pts_box,
+            text="Center design inside captured rectangle (Fit Rectangle)",
+            variable=center_in_box_var,
+            command=update_from_points,
+        ).grid(row=8, column=0, columnspan=2, sticky=W)
+
+        # Section 2: Target Size (auto-filled or manual)
+        size_box = LabelFrame(frame, text="Target Size (auto-filled or manual)", padx=10, pady=8)
+        size_box.grid(row=2, column=0, columnspan=3, sticky=EW, pady=(0, 8))
+
+        Label(size_box, text="Width (%s):" % u).grid(row=0, column=0, sticky=E, pady=3)
+        Entry(size_box, textvariable=w_var, width=12, justify="center").grid(row=0, column=1, padx=6)
+        Checkbutton(size_box, text="Lock Aspect Ratio", variable=lock_var).grid(row=0, column=2, rowspan=2, padx=(8, 0))
+
+        Label(size_box, text="Height (%s):" % u).grid(row=1, column=0, sticky=E, pady=3)
+        Entry(size_box, textvariable=h_var, width=12, justify="center").grid(row=1, column=1, padx=6)
+
+        def poll_head():
+            try:
+                if not win.winfo_exists():
+                    return
+                hx, hy = get_head_in()
+                live_head_var.set(
+                    "Live Laser Head:  X = %.2f %s,  Y = %.2f %s"
+                    % (hx * self.units_scale, u, -hy * self.units_scale, u)
+                )
+                win.after(200, poll_head)
+            except Exception:
+                pass
+
+        def close_win():
+            self._resize_pts = [None, None]
+            self._resize_win = None
+            try:
+                win.destroy()
+            except Exception:
+                pass
+            self.menu_View_Refresh()
+
+        win.protocol("WM_DELETE_WINDOW", close_win)
 
         def apply_resize():
             try:
@@ -6601,12 +6933,57 @@ class Application(Frame):
                 self.SCALE = 0
 
             self.Design_bounds = self.Get_Design_Bounds()
+
+            # Optional auto-move to captured box origin (or centered inside rectangle)
+            moved_msg = ""
+            p1, p2 = self._resize_pts
+            if p1 is not None and p2 is not None and move_to_box_var.get():
+                x1, y1 = p1
+                x2, y2 = p2
+                x_orig = min(x1, x2)
+                y_orig = max(y1, y2)
+                mode = mode_var.get()
+                if mode == "rect_fit" and center_in_box_var.get():
+                    box_w = abs(x2 - x1)
+                    box_h = abs(y2 - y1)
+                    new_w_in = new_w / self.units_scale
+                    new_h_in = new_h / self.units_scale
+                    target_x_in = x_orig + (box_w - new_w_in) / 2.0
+                    target_y_in = y_orig - (box_h - new_h_in) / 2.0
+                else:
+                    target_x_in = x_orig
+                    target_y_in = y_orig
+
+                if abs(self.pos_offset[0]) + abs(self.pos_offset[1]) > 0:
+                    self.move_head_window_temporary([0.0, 0.0])
+
+                dx_in = target_x_in - self.laserX
+                dy_in = target_y_in - self.laserY
+                dx_units = (-dx_in if self.HomeUR.get() else dx_in) * self.units_scale
+                dy_units = dy_in * self.units_scale
+                self.Rapid_Move(dx_units, dy_units)
+                moved_msg = " and moved head to (%.2f, %.2f) %s" % (
+                    self.laserX * self.units_scale,
+                    -self.laserY * self.units_scale,
+                    u,
+                )
+
+            self._resize_pts = [None, None]
+            self._resize_win = None
             win.destroy()
             self.menu_View_Refresh()
-            self.statusMessage.set("Resized design to %.2f x %.2f %s (Reload Design to revert)." % (new_w, new_h, u))
+            self.statusMessage.set(
+                "Resized design to %.2f x %.2f %s%s (Reload Design to revert)."
+                % (new_w, new_h, u, moved_msg)
+            )
 
-        Button(frame, text="Apply Resize", command=apply_resize, width=12).grid(row=3, column=0, pady=8, padx=4)
-        Button(frame, text="Cancel", command=win.destroy, width=10).grid(row=3, column=1, pady=8, padx=4)
+        btn_frame = Frame(frame)
+        btn_frame.grid(row=3, column=0, columnspan=3, pady=(4, 0))
+        Button(btn_frame, text="Clear Points", command=clear_points, width=12).pack(side=LEFT, padx=4)
+        Button(btn_frame, text="Apply Resize", command=apply_resize, width=12).pack(side=LEFT, padx=4)
+        Button(btn_frame, text="Close", command=close_win, width=10).pack(side=LEFT, padx=4)
+
+        poll_head()
 
     # --- 6. Material Presets (with Manual Dial / mA Reminder) ---
     def MATERIAL_Presets_Window(self):
@@ -7406,6 +7783,10 @@ class Application(Frame):
         self.PreviewCanvas.create_line(x1, y1, x2, y2, fill="red", width=2, dash=(4, 2), tags="RefCal")
         self._ref_cal_mode = False
         self._ref_cal_points = []
+        self._resize_pts = [None, None]
+        self._resize_mode = "rect_fit"
+        self._resize_center = True
+        self._resize_win = None
         self.PreviewCanvas.configure(cursor="crosshair" if self.click_to_move_mode.get() else "")
 
         px_dist = math.hypot(x2 - x1, y2 - y1)
